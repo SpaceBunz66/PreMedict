@@ -168,7 +168,15 @@ python -m forecast_v2.cli evaluate --artifact artifacts/lgbm/<giờ> --snapshot 
 
 Kết quả ghi ra `artifacts/lgbm/<giờ>/eval_<ngày>.md`. Lưu ý: DB thường trễ khoảng 2–3 ngày, nên vài ngày cuối của snapshot có thể chưa nạp đủ và làm điểm của mấy ngày đó xấu đi.
 
-**Train lại định kỳ** (ví dụ hằng tháng): chạy lại các bước 1–4 và 7 ở mục 4 trên snapshot mới. Xem `forecast.csv` hoặc dashboard, thấy hợp lý mới đưa model lên production.
+**Train lại định kỳ** (ví dụ hằng tháng): chạy lại các bước 1–4 và 7 ở mục 4 trên snapshot mới. Xem `forecast.csv` hoặc dashboard, thấy hợp lý mới đưa model lên production (mục 10).
+
+**Dự báo bằng model có sẵn** (như production, không train lại):
+
+```powershell
+python -m forecast_v2.cli predict --artifact artifacts/lgbm/<giờ> --snapshot <ngày>
+```
+
+Kết quả ghi ra `runs/predict_<ngày>/forecast.csv`, cùng dạng bảng dự báo của hệ thống cũ (20 chỉ tiêu). Bỏ `--snapshot` thì lệnh tự đọc DB 2 năm gần nhất. Lệnh chỉ ghi DB khi biến môi trường `WRITE_DB=1`; trên máy dev đừng bật.
 
 **Báo cáo tổng:** chạy `python -m forecast_v2.cli report`, kết quả ở `runs/<giờ>_report/report.md`. Các run được đưa vào báo cáo ghi ở mục `report` của `configs/base.yaml`; chạy lại backtest thì sửa tên run ở đó.
 
@@ -204,6 +212,8 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | `docs/` | `report_summary.md` (kết luận), `report_config.md` (cấu hình và số liệu) |
 | `dashboard/` | trang xem dự báo |
 | `scripts/check_db.py` | so một DB với snapshot đã có (chỉ đọc) |
+| `Dockerfile`, `requirements-serve.txt`, `k8s/` | image production và manifest k8s (mục 10) |
+| `model/` | model đóng vào image; chỉ có trên nhánh GitLab `forecast_v2`, không lên GitHub (mục 10) |
 | `data/`, `runs/`, `artifacts/` | snapshot, kết quả backtest, model; **chỉ ở máy local, không commit** (dữ liệu y tế) |
 
 ## 9. Lỗi thường gặp
@@ -216,3 +226,72 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | Máy treo hoặc chương trình bị tắt giữa backtest / train-final | thiếu RAM: đóng bớt ứng dụng (trình duyệt, IDE), cần khoảng 8–9 GB trống |
 | `calendar/vn_holidays.csv chưa có năm ...` | thêm lịch nghỉ năm đó vào file CSV (mục 6) |
 | `ModuleNotFoundError: forecast_v2` | chưa bật môi trường `.venv-ml` hoặc chưa chạy `pip install -e .` |
+
+## 10. Deploy lên k8s
+
+### Gồm những gì
+
+Một image `forecast-v2` (`Dockerfile`) chứa code `src/`, lịch `calendar/` và model `model/`. Image không có torch, prophet, xarray. Image chạy hai workload trong namespace `dms-pm1-v20`, cùng chỗ với `prophet-api` cũ:
+
+| Workload | File | Làm gì |
+|---|---|---|
+| API (Deployment + Service NodePort, cổng 5000) | `k8s/api.yaml` | các endpoint theo CSYT, giữ nguyên request/response JSON của `prophet-api` |
+| CronJob 03:00 hằng ngày | `k8s/cronjob.yaml` | `predict`: đọc DB 2 năm gần nhất (chỉ đọc), dự báo 30 ngày cho mọi CSYT của model, ghi DB chỉ khi `WRITE_DB=1` |
+
+`prophet-api` cũ vẫn chạy cho các phần chưa chuyển: dự báo cấp tỉnh theo `data_code`, `/train`, A91 và job dự báo theo xã.
+
+- **Model:** LightGBM train trên tập chặt, dự báo mọi CSYT còn hoạt động có ít nhất một chỉ tiêu đủ lớn. Danh sách CSYT nằm trong `model/static.csv`. CSYT mới lên hệ thống sau lần train cuối phải chờ lần train sau mới có dự báo.
+- **Chỉ tiêu:** model dự báo trực tiếp 5 chỉ tiêu (`tong`, `luot_kham`, `ngoai_tru`, `noi_tru`, `cap_cuu`). 15 chỉ tiêu còn lại của bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` (BHYT, vào/ra viện, tai nạn…) bằng dự báo `tong` nhân tỉ lệ chỉ tiêu/`tong` của 28 ngày gần nhất.
+- **Ngày bắt đầu dự báo:** sau ngày cuối có dữ liệu đã nạp đủ. DB trễ khoảng 2 ngày, nên các ngày còn đang nạp (dưới 85% số CSYT đã báo cáo) không được dùng làm gốc dự báo.
+
+### API: giống và khác code cũ
+
+Các endpoint `GET /health`, `GET /provinces`, `POST /predict/ma_csyt`, `/predict/datamart_csyt`, `/predict/datamart_csyt_all`, `/predict/daterange` (khi có `ma_csyt`) giữ nguyên request, các key của response và kiểu báo lỗi (HTTP 200 kèm `error`). Khác:
+- Dự báo tính sẵn một lần mỗi ngày cho mọi CSYT, không train theo từng request. Sau khi pod khởi động, vài phút đầu API trả lỗi `Đang chuẩn bị dự báo`.
+- `periods` tối đa 30. `/predict/daterange` chỉ trả được ngày nằm trong 30 ngày đang dự báo.
+- `ma_tinh` phải là mã tỉnh hiện tại của CSYT, tức mã sau sáp nhập 07/2025.
+- Các endpoint ghi DB (`datamart_csyt`, `datamart_csyt_all`) trả `inserted: 0` khi `WRITE_DB` tắt.
+
+### Hai nhánh git
+
+| Nhánh | Remote | Nội dung |
+|---|---|---|
+| `master` | `origin` (GitHub, public, lưu trữ cá nhân) | chỉ code; `model/` bị `.gitignore` |
+| `forecast_v2` | `gitlab` (repo `python_ai_predict`, nhánh `develop` giữ nguyên) | code của `master` + thư mục `model/` |
+
+Hook `.git/hooks/pre-push` trên máy dev chặn mọi lần push có `model/` hoặc `data/` lên GitHub. Hook chỉ nằm trên máy, không nằm trong repo: clone ở máy khác thì phải chép hook sang.
+
+### Mỗi lần đưa model mới lên
+
+```powershell
+# 1. Train lại trên laptop (mục 4): extract → quality → facilities → features → backtest → calibrate → train-final
+#    -> artifacts/lgbm/<giờ>/ (có static.csv). Kiểm tra số liệu trước khi đưa lên.
+# 2. Cập nhật nhánh GitLab
+git checkout forecast_v2
+git merge master
+$a = "artifacts/lgbm/<giờ>"
+Copy-Item "$a/lgbm_q10.txt","$a/lgbm_q50.txt","$a/lgbm_q90.txt","$a/config.yaml","$a/manifest.json","$a/static.csv","$a/interval_factors_lgbm.csv" model/ -Force
+git add -f model
+git commit -m "model: artifacts/lgbm/<giờ>"
+git push gitlab forecast_v2
+git checkout master
+# 3. Build image (cần Docker Desktop đang chạy) rồi push lên registry của cụm k8s
+docker build -t <REGISTRY>/forecast-v2:<giờ> .
+docker push <REGISTRY>/forecast-v2:<giờ>
+# 4. Sửa image: REGISTRY/forecast-v2:TAG trong k8s/api.yaml và k8s/cronjob.yaml, rồi apply
+kubectl -n dms-pm1-v20 create secret generic forecast-v2-db --from-env-file=.env   # chỉ lần đầu
+kubectl apply -f k8s/
+```
+
+Thử image trên máy trước khi push:
+
+```powershell
+docker build -t forecast-v2:test .
+docker run --rm --env-file .env -p 5000:5000 forecast-v2:test
+# terminal khác: vài phút sau khi khởi động
+curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: application/json" -d '{\"ma_tinh\": \"01\", \"ma_csyt\": \"01009\", \"periods\": 7}'
+```
+
+### Bật ghi DB
+
+`WRITE_DB` mặc định là `"0"` trong image và trong cả hai manifest. Khi bật `"1"`, service ghi bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` giống code cũ: xóa rồi chèn theo `(ma_tinh, csyt_id, time_id)`. Chỉ bật khi đã so sánh xong với service cũ và được duyệt. Trước khi bật phải tắt job ghi dự báo theo CSYT của `prophet-api` (chạy mỗi 2 ngày lúc 00:00), nếu không hai service sẽ ghi đè lên nhau.

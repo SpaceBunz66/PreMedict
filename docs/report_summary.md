@@ -17,10 +17,11 @@ Mục tiêu: dự báo 30 ngày tới số lượt khám mỗi ngày của 5 ch�
 6. **Bỏ TiDE và TFT khỏi production** theo cổng A4 (phase 1): TiDE s2000 WAPE validation 0,299, test 0,273, kém LightGBM, hỏng ở ngày lễ và chậm gấp khoảng 11 lần; trộn với LightGBM không giúp. Người dùng chốt 26/11/2026.
 7. **Khoảng tin cậy 80% đã hiệu chỉnh (A5).** Độ phủ trên test tăng từ 0,756 lên 0,821 sau khi giãn khoảng theo hệ số fit trên validation.
 8. **Model production**: `artifacts/lgbm/20261127-123618` (không ERA5). Train trên toàn bộ dữ liệu tới 23/11/2026 (8,9 triệu mẫu, ~17 phút), dự báo 24/11 → 23/12/2026, đã áp hệ số A5. Kiểm tra ngoài mẫu của model phase 1 bằng số thật prod (08/06 → 07/07/2026, 60 CSYT): WAPE 0,259, khớp mức test.
+9. **LightGBM cũng thắng ở CSYT ngoài tập chặt, nên production dùng LightGBM cho mọi CSYT** (người dùng chốt 01/12/2026, không train lại). Đánh giá trên mẫu ngẫu nhiên 400 CSYT ngoài tập chặt (chấm được 351 CSYT, 805 chuỗi), 5 gốc test, LightGBM vẫn train trên tập chặt: WAPE 0,319 so với ProphetProd 0,538 và mean4 0,414; tốt hơn ProphetProd ở 90% chuỗi (Wilcoxon p < 1e-4). LightGBM thắng ở mọi horizon, tuyến, chỉ tiêu, quanh Tết và ngày lễ, cả nửa CSYT lớn (0,299 so với 0,522) lẫn nửa nhỏ (0,608 so với 0,769). Riêng `cap_cuu`, mean4 tốt hơn một chút (0,393 so với 0,421). Phụ lục mục 13.
 
 ## Còn chờ quyết định
 
-- **Pha production (§8 plan):** dự báo cấp tỉnh (cộng dồn từ CSYT hay giữ Prophet cũ), chuyển đổi (tắt service cũ hay chạy song song), CSYT ngoài tập chặt: người dùng chốt 27/11/2026 giữ Prophet cũ.
+- **Pha production (§8 plan):** dự báo cấp tỉnh (cộng dồn từ CSYT hay giữ Prophet cũ); chuyển đổi (tắt job ghi theo CSYT của service cũ trước khi bật `WRITE_DB`). CSYT ngoài tập chặt: ngày 27/11/2026 người dùng chốt giữ Prophet cũ, ngày 01/12/2026 đổi sang LightGBM (điểm 9).
 
 ## Hạn chế và việc còn lại
 
@@ -29,7 +30,7 @@ Mục tiêu: dự báo 30 ngày tới số lượt khám mỗi ngày của 5 ch�
 - `noi_tru`, `cap_cuu` và `ngoai_tru` là các chuỗi nhỏ và nhiễu: WAPE test của LightGBM là 0,88, 0,60 và 0,39; với `noi_tru`, snaive7 (0,77) còn tốt hơn.
 - 24/11/2026 (Ngày Văn hóa Việt Nam) lần đầu là ngày nghỉ theo lịch `holidays` 0.108; model dự báo như một ngày lễ quốc gia, dữ liệu prod khớp. Cần kiểm tra lại khi có số thật.
 - Chưa làm:
-  - A6: kiểm tra trên tầng nới (CSYT ngoài tập chặt dùng Prophet cũ, người dùng chốt 27/11/2026);
+  - A6 mới làm trên mẫu 400 CSYT (điểm 9), chưa chấm đủ 3.085 CSYT ngoài tập chặt vì máy không đủ RAM;
   - ablation bỏ nhóm lễ Tết (A2) trên snapshot prod (mới chạy lại phần ERA5);
-  - service production (§8 plan), `WRITE_DB` tắt;
+  - service production (§8 plan) đã viết (API, CronJob, image, manifest k8s), `WRITE_DB` tắt; chưa chạy trên k8s;
   - TFT (bỏ theo A4).

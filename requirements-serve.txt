@@ -1,0 +1,11 @@
+# Image production (Dockerfile): chỉ dự báo bằng model có sẵn + API. Không có torch, prophet, xarray (chỉ dùng khi
+# train/so sánh trên máy dev, xem requirements-ml.txt). Cùng phiên bản với requirements-ml.txt.
+numpy==2.4.6
+pandas==2.3.3
+pyarrow==26.0.1
+psycopg2-binary==2.9.13
+PyYAML==6.0.3
+lightgbm==4.7.0
+tqdm==4.70.1
+flask==3.1.2
+gunicorn==23.0.0

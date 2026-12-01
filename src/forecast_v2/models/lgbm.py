@@ -56,10 +56,11 @@ def last_year_shift(df):
     return np.where(near, gap, 364)
 
 
-def design(df, static, cutoff, horizon, step, drop=(), min_h=1):
+def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None):
     """(X, y/level, level, mẫu train, mẫu dự báo). Gốc train: cutoff − step·k (k ≥ 1) với đích ≤ cutoff, mask đích = 1;
     gốc dự báo: cutoff, h = min_h..horizon (min_h > 1: dự báo xa khi dữ liệu dừng trước ngày cần dự báo).
-    drop: tên nhóm trong GROUPS (bỏ holiday thì last_year lùi đúng 364 ngày)."""
+    drop: tên nhóm trong GROUPS (bỏ holiday thì last_year lùi đúng 364 ngày).
+    train_ids: chỉ các chuỗi này có gốc train (None: mọi chuỗi); chuỗi khác chỉ có gốc dự báo."""
     if set(drop) - set(GROUPS):
         raise ValueError(f'Nhóm feature không có: {sorted(set(drop) - set(GROUPS))}; có: {sorted(GROUPS)}')
     missing = [g for g in GROUPS if g not in drop and not any(map(GROUPS[g], df.columns))]
@@ -72,7 +73,10 @@ def design(df, static, cutoff, horizon, step, drop=(), min_h=1):
     lag = (cutoff - df.ds).dt.days.to_numpy()
     # Gốc cần ≥ min_h ngày lịch sử: trước đó là giai đoạn CSYT mới lên hệ thống, mức gần 0 nên y/mức sau 6 tháng
     # lên tới hàng chục, hàng trăm (p90 gốc < 90 ngày: 61; gốc ≥ 169 ngày: 1,6) và model dự báo xa học sai.
-    origins = np.flatnonzero((lag >= 0) & (lag % step == 0) & (off >= max(28, min_h)))
+    origins = (lag >= 0) & (lag % step == 0) & (off >= max(28, min_h))
+    if train_ids is not None:
+        origins &= (lag == 0) | df.unique_id.isin(train_ids).to_numpy()
+    origins = np.flatnonzero(origins)
     h = np.tile(np.arange(min_h, horizon + 1), len(origins))
     i = np.repeat(origins, horizon - min_h + 1)
     t = i + h  # mỗi chuỗi kéo dài tới cutoff + horizon (features.fold) nên đích luôn cùng chuỗi
@@ -120,7 +124,8 @@ def forecast(df, static, cutoff, cfg, save_to=None):
     """save_to: thư mục lưu 3 model (lgbm_q10/q50/q90.txt) cho train-final."""
     c = cfg['models']['lgbm']
     X, y, lv, train, pred, keys = design(df, static, cutoff, cfg['features']['horizon'], c['origin_step'],
-                                          cfg['features'].get('drop', ()), cfg['features'].get('min_h', 1))
+                                          cfg['features'].get('drop', ()), cfg['features'].get('min_h', 1),
+                                          static.unique_id[static.strict])  # backtest scope all: chỉ train tập chặt
     Xp = X[pred]
     # một Dataset cho cả 3 model (cùng tham số dataset): chuyển ma trận và chia bin một lần; bỏ X để không giữ hai bản
     # (7 triệu dòng × 86 cột ở gốc 05/2026: các bản sao làm backtest hết RAM 15 GB)
@@ -129,17 +134,30 @@ def forecast(df, static, cutoff, cfg, save_to=None):
     with tqdm(total=c['rounds'] + 2 * c['interval_rounds'], desc='lgbm q50+q10+q90', unit='vòng', leave=False) as bar:
         models = {'q50': _fit(data, c['objective'], 0.5, c['params'], c['rounds'], bar)} | {
             f'q{round(a * 100)}': _fit(data, 'quantile', a, c['params'], c['interval_rounds'], bar) for a in (0.1, 0.9)}
-    q = np.column_stack([models[k].predict(Xp) for k in ('q10', 'q50', 'q90')])
-    q = np.clip(q, 0, None) * lv[pred, None]
-    s = np.sort(q, axis=1)
-    # q50 giữ của tweedie: ngày lễ q50 hay thấp hơn q10 (36% điểm lễ backtest), lấy trung vị 3 dự báo đẩy q50 lên mức
-    # ngày thường (WAPE lễ validation 0,763 -> 0,893). Khoảng = khoảng cách q10/q90 tới trung vị sau sắp xếp, dời về q50
-    # (không chéo thì đúng bằng q10/q90 của model). Kẹp min/max thì phía dưới rộng 0, hệ số A5 thành inf.
-    out = keys[pred].reset_index(drop=True).assign(q10=np.clip(q[:, 1] - (s[:, 1] - s[:, 0]), 0, None), q50=q[:, 1],
-                                                    q90=q[:, 1] + (s[:, 2] - s[:, 1]))
+    out = _quantiles(models, Xp, lv[pred], keys[pred])
     out.attrs['importance'] = pd.Series(models['q50'].feature_importance('gain'), index=Xp.columns)
     out.attrs['train_rows'] = int(train.sum())
     if save_to:
         for k, m in models.items():
             m.save_model(save_to / f'lgbm_{k}.txt')
     return out
+
+
+def _quantiles(models, X, lv, keys, **kw):
+    q = np.column_stack([models[k].predict(X, **kw) for k in ('q10', 'q50', 'q90')])
+    q = np.clip(q, 0, None) * lv[:, None]
+    s = np.sort(q, axis=1)
+    # q50 giữ của tweedie: ngày lễ q50 hay thấp hơn q10 (36% điểm lễ backtest), lấy trung vị 3 dự báo đẩy q50 lên mức
+    # ngày thường (WAPE lễ validation 0,763 -> 0,893). Khoảng = khoảng cách q10/q90 tới trung vị sau sắp xếp, dời về q50
+    # (không chéo thì đúng bằng q10/q90 của model). Kẹp min/max thì phía dưới rộng 0, hệ số A5 thành inf.
+    return keys.reset_index(drop=True).assign(q10=np.clip(q[:, 1] - (s[:, 1] - s[:, 0]), 0, None), q50=q[:, 1],
+                                              q90=q[:, 1] + (s[:, 2] - s[:, 1]))
+
+
+def predict(model_dir, df, static, cutoff, cfg):
+    """Dự báo tại gốc cutoff bằng 3 model đã lưu (train-final), không train lại: chỉ dựng mẫu của gốc cutoff.
+    df, static: như forecast (features.fold); config phải là config lúc train (cùng drop, horizon)."""
+    X, _, lv, _, pred, keys = design(df, static, cutoff, cfg['features']['horizon'], cfg['models']['lgbm']['origin_step'],
+                                     cfg['features'].get('drop', ()), train_ids=[])
+    models = {k: lgb.Booster(model_file=str(model_dir / f'lgbm_{k}.txt')) for k in ('q10', 'q50', 'q90')}
+    return _quantiles(models, X[pred], lv[pred], keys[pred], validate_features=True)  # sai thứ tự/tên cột: báo lỗi

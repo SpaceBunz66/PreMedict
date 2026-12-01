@@ -1,0 +1,46 @@
+# API forecast_v2: endpoint theo CSYT giữ hợp đồng prophet-api cũ (forecast_v2/api.py). prophet-api cũ vẫn chạy song song
+# (cấp tỉnh, A91, job theo xã, CSYT ngoài model). Sửa REGISTRY/forecast-v2:TAG thành image đã push (README mục Deploy).
+# Secret DB: kubectl -n dms-pm1-v20 create secret generic forecast-v2-db --from-env-file=.env   (DB_HOST … DB_PASSWORD)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forecast-v2-api
+  namespace: dms-pm1-v20
+  labels: {app: forecast-v2-api}
+spec:
+  replicas: 1                      # dự báo giữ trong bộ nhớ của pod; nhiều replica = mỗi pod tự đọc DB một lần mỗi ngày
+  selector:
+    matchLabels: {app: forecast-v2-api}
+  template:
+    metadata:
+      labels: {app: forecast-v2-api}
+    spec:
+      containers:
+        - name: api
+          image: REGISTRY/forecast-v2:TAG
+          ports: [{containerPort: 5000, name: http}]
+          envFrom: [{secretRef: {name: forecast-v2-db}}]
+          env:
+            - {name: WRITE_DB, value: "0"}   # "1" chỉ khi đã duyệt ghi DB (plan §8 bước 4) và prophet-api thôi ghi các CSYT này
+            - {name: TZ, value: Asia/Ho_Chi_Minh}
+          resources:
+            requests: {cpu: 500m, memory: 4Gi}
+            limits: {memory: 6Gi}          # đo 01/12/2026: dự báo 2.791 CSYT đỉnh 4,2 GB, 90 giây
+          readinessProbe:                  # /health cũng khởi động việc chuẩn bị/làm mới dự báo mỗi ngày
+            httpGet: {path: /health, port: http}
+            periodSeconds: 30
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 60
+            timeoutSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forecast-v2-api-nodeport
+  namespace: dms-pm1-v20
+spec:
+  type: NodePort
+  selector: {app: forecast-v2-api}
+  ports:
+    - {name: http, protocol: TCP, port: 5000, targetPort: 5000}   # thêm nodePort: <số> nếu cần cổng cố định (cũ: 30078)

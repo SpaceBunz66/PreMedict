@@ -70,7 +70,8 @@ def _frame(cur):
     return pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
 
 
-def run(snapshot=None):
+def run(snapshot=None, since=None):
+    """since: năm đầu cần lấy (production: 2 năm gần nhất là đủ cho feature, đỡ tải DB và RAM); None: mọi năm."""
     out = DATA_DIR / (snapshot or date.today().isoformat())
     out.mkdir(parents=True, exist_ok=True)
     sums = ', '.join(f'COALESCE(SUM({f}), 0) AS {f}' for f in PREDICT_FIELDS)
@@ -80,7 +81,7 @@ def run(snapshot=None):
     with closing(connect(timeout_ms=3_600_000)) as conn, conn.cursor() as cur:
         cur.execute('SELECT min(time_id), max(time_id) FROM hoc.dtm_hoc_kcb_theo_ngay WHERE csyt_id IS NOT NULL')
         first, last = (int(v) for v in cur.fetchone())
-        for year in range(first // 10000, last // 10000 + 1):
+        for year in range(max(first // 10000, since or 0), last // 10000 + 1):
             # Logic gom theo ngày của get_datamart_by_csyt (read_pg.py:317-334), mở rộng cho mọi CSYT và giữ ma_tinh.
             # Không lọc time_id < hôm nay: clean.py tự cắt đoạn đệm 0. COPY không nhận tham số; year là int nên an toàn.
             buf = io.StringIO()

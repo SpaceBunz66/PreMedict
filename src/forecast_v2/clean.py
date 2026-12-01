@@ -9,18 +9,23 @@ FIELDS = ['tong', 'luot_kham', 'ngoai_tru', 'noi_tru', 'cap_cuu', 'bhyt', 'luot_
 KEYS = ('ma_tinh', 'csyt_id', 'ds')
 
 
-def load_raw(snapshot_dir, fields=FIELDS):
+def load_raw(snapshot_dir, fields=FIELDS, since=None):
+    """Dòng thô (ma_tinh, csyt_id, các chỉ tiêu, ds). since: chỉ lấy từ ngày này (production: đỡ RAM).
+    Lọc ngày ngay khi đọc parquet và đổi time_id bằng phép tính số: đọc cả snapshot prod qua chuỗi tốn ~4 GB RAM."""
     files = sorted(snapshot_dir.glob('daily_*.parquet'))
     if not files:
         raise FileNotFoundError(f'Không có daily_*.parquet trong {snapshot_dir}: chạy extract trước')
-    raw = pd.concat([pd.read_parquet(f, columns=['ma_tinh', 'csyt_id', 'time_id', *fields]) for f in files],
-                    ignore_index=True)
-    raw['ds'] = pd.to_datetime(raw.pop('time_id').astype(str), format='%Y%m%d')
     # Trước 2021 (DB prod) chỉ có dòng rải rác của 10 CSYT tỉnh 40 (285 lượt), lịch nghỉ calendar/ cũng bắt đầu từ 2021.
-    raw = raw[raw.ds >= '2021-01-01']
+    keep = [('time_id', '>=', max(20210101, int(f'{pd.Timestamp(since):%Y%m%d}') if since else 0))]
     # Snapshot tên YYYY-MM-DD = ngày extract: ngày đó còn đang nạp (DB prod), sau đó chỉ có dòng 0 đệm hoặc ngày ra sai.
     extracted = pd.to_datetime(snapshot_dir.name, format='%Y-%m-%d', errors='coerce')
-    return (raw if pd.isna(extracted) else raw[raw.ds < extracted]).reset_index(drop=True)
+    if not pd.isna(extracted):
+        keep.append(('time_id', '<', int(f'{extracted:%Y%m%d}')))
+    raw = pd.concat([pd.read_parquet(f, columns=['ma_tinh', 'csyt_id', 'time_id', *fields], filters=keep) for f in files],
+                    ignore_index=True)
+    t = raw.pop('time_id')
+    raw['ds'] = pd.to_datetime(pd.DataFrame({'year': t // 10000, 'month': t // 100 % 100, 'day': t % 100}))
+    return raw
 
 
 def merge_provinces(raw):

@@ -1,0 +1,32 @@
+# Job dự báo hằng ngày: đọc DB (chỉ đọc) 2 năm gần nhất, dự báo 30 ngày cho mọi CSYT trong model, ghi
+# runs/predict_<ngày>/forecast.csv trong pod (log in tóm tắt); ghi hoc.dtm_hoc_kcb_theo_ngay_predict chỉ khi WRITE_DB=1.
+# Thay cho job "predict datamart mỗi 2 ngày 00:00" của prophet-api, chỉ với các CSYT của model LightGBM.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forecast-v2-predict
+  namespace: dms-pm1-v20
+spec:
+  schedule: "0 3 * * *"
+  timeZone: Asia/Ho_Chi_Minh       # cần k8s >= 1.27; cụm cũ hơn thì bỏ dòng này và đổi lịch sang giờ UTC ("0 20 * * *")
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: predict
+              image: REGISTRY/forecast-v2:TAG
+              command: ["python", "-m", "forecast_v2.cli", "predict", "--artifact", "model"]
+              envFrom: [{secretRef: {name: forecast-v2-db}}]
+              env:
+                - {name: WRITE_DB, value: "0"}
+                - {name: TZ, value: Asia/Ho_Chi_Minh}
+              resources:
+                requests: {cpu: 500m, memory: 4Gi}
+                limits: {memory: 6Gi}          # đo 01/12/2026: 2.791 CSYT đỉnh 4,2 GB, 90 giây

@@ -1,0 +1,7 @@
+# Chỉ cho vào image những gì Dockerfile cần: không lọt data/, .env, artifacts/, .venv vào image
+*
+!requirements-serve.txt
+!calendar/
+!src/
+!model/
+**/__pycache__

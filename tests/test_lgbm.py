@@ -32,6 +32,13 @@ def test_design_lookups():
     assert np.isclose(X.lag0[row] * level, s.y[('a|tong', CUT)]) and X.h[row] == 9
 
 
+def test_train_ids_limit_training_not_prediction():
+    _, df, st, _ = build(False)
+    ids = st.unique_id.unique()
+    _, _, _, train, pred, keys = lgbm.design(df, st, CUT, H, 2, train_ids=ids[:1])
+    assert set(keys.unique_id[train]) == {ids[0]} and pred.sum() == len(ids) * H
+
+
 def test_forecast_ignores_data_after_cutoff():
     out = []
     for perturb in (False, True):
@@ -47,15 +54,10 @@ def test_forecast_ignores_data_after_cutoff():
 
 
 def test_saved_models_reproduce_forecast(tmp_path):
-    import lightgbm as lgb
     _, df, st, _ = build(False)
     out = lgbm.forecast(df, st, CUT, FAST, save_to=tmp_path)
-    X, _, lv, _, pred, _ = lgbm.design(df, st, CUT, H, FAST['models']['lgbm']['origin_step'], FAST['features']['drop'])
-    q = np.column_stack([lgb.Booster(model_file=tmp_path / f'lgbm_{k}.txt').predict(X[pred]) for k in ('q10', 'q50', 'q90')])
-    q = np.clip(q, 0, None) * lv[pred, None]
-    s = np.sort(q, axis=1)
-    np.testing.assert_allclose(out[['q10', 'q50', 'q90']].to_numpy(), np.column_stack(
-        [np.clip(q[:, 1] - (s[:, 1] - s[:, 0]), 0, None), q[:, 1], q[:, 1] + (s[:, 2] - s[:, 1])]), rtol=1e-6)
+    again = lgbm.predict(tmp_path, df, st, CUT, FAST)  # production: nạp model, không train
+    pd.testing.assert_frame_equal(out, again, rtol=1e-6)
 
 
 def test_q50_not_sorted_into_interval(monkeypatch):

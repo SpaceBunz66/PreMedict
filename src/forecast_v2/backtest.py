@@ -15,7 +15,7 @@ import pandas as pd
 import yaml
 from tqdm import tqdm
 
-from forecast_v2 import calendar_vn, clean, features, metrics
+from forecast_v2 import calendar_vn, clean, facilities, features, metrics
 from forecast_v2.calendar_vn import HOLIDAYS_CSV
 from forecast_v2.extract import ROOT
 
@@ -66,7 +66,7 @@ def forecasts(long, st, daily, cuts, names, cfg):
         tqdm.write(f'{cutoff:%d/%m/%Y} ({kind}): {df.unique_id.nunique()} chuỗi; '
                    + ', '.join(f'{t["model"]} {t["seconds"]:.0f}s' for t in timing[-len(names):]))
     bar.close()
-    e = pd.concat(out, ignore_index=True).merge(st[['unique_id', 'field', 'tuyen', 'ma_tinh']], on='unique_id')
+    e = pd.concat(out, ignore_index=True).merge(st[['unique_id', 'field', 'tuyen', 'ma_tinh', 'strict']], on='unique_id')
     return e, pd.DataFrame(timing), pd.concat(imp, ignore_index=True) if imp else None
 
 
@@ -82,6 +82,25 @@ def load(snap, cfg, smoke=False):
     long = pd.read_parquet(snap / 'features.parquet')
     long = long[long.unique_id.isin(st.unique_id)]
     daily, _ = clean.merge_provinces(clean.load_raw(snap))  # mọi CSYT: fold xét tháng gãy ETL trên toàn hệ thống
+    if b.get('scope') == 'all' and not smoke:
+        # Thêm CSYT ngoài tập chặt còn hoạt động từ 30 ngày trước gốc đầu (lgbm vẫn chỉ train trên tập chặt); giữ
+        # 450 ngày lịch sử trước gốc đầu: đủ cho rolling 365 ngày và last_year (≤ 384 ngày quanh Tết), đỡ RAM.
+        first = min(cutoffs(b, smoke))
+        report = pd.read_parquet(snap / 'quality_report.parquet')
+        rest = report[~report.pass_strict & (report.last_active >= first - pd.Timedelta(days=30))
+                      & report[[f'use_{f}' for f in cfg['fields']['direct']]].any(axis=1)]
+        if b.get('sample'):  # mẫu ngẫu nhiên cố định: đánh giá đủ 3.085 CSYT cần ~8 GB RAM (bị dừng 01/12/2026)
+            rest = rest.sample(min(b['sample'], len(rest)), random_state=0)
+        static = facilities.static_table(rest.assign(pass_relaxed=True), cfg['facilities'])  # chỉ lấy tầng nới
+        nlong, nst, _ = features.table(daily, report, static, None, None, cfg)
+        from forecast_v2.models.lgbm import GROUPS
+        gone = [k for k in long if any(GROUPS[g](k) for g in cfg['features'].get('drop') or [])]
+        long = long.drop(columns=gone)  # vd. w_*, clim_* khi production bỏ ERA5: nhẹ RAM, nlong không có các cột này
+        cat = [k for k in long if isinstance(long[k].dtype, pd.CategoricalDtype)]
+        long = pd.concat([long, nlong[nlong.ds > first - pd.Timedelta(days=450)]], ignore_index=True)
+        long[cat] = long[cat].astype('category')  # concat category khác danh mục thành object
+        st = pd.concat([st, nst], ignore_index=True)
+        st[['ma_tinh', 'tuyen', 'hang']] = st[['ma_tinh', 'tuyen', 'hang']].astype('category')
     return st, long, daily
 
 
@@ -122,6 +141,7 @@ def final(snap, cfg, names):
     del long, daily  # ~1 GB; train-final là bước tốn RAM nhất (8,9 triệu mẫu ở snapshot 2026-11-25)
     out = ROOT / 'artifacts' / 'lgbm' / f'{pd.Timestamp.now():%Y%m%d-%H%M%S}'
     out.mkdir(parents=True)
+    static_csv(snap, cfg, out)
     t0 = time.perf_counter()
     fc = model('lgbm')(df, fs, cutoff, cfg, save_to=out)
     seconds = time.perf_counter() - t0
@@ -147,6 +167,19 @@ def final(snap, cfg, names):
                 'csyt': int(st.csyt_id.nunique()), 'series': len(st), 'train_rows': train_rows,
                 'seconds': round(seconds), **provenance(), 'backtest_run': runs[-1].name if runs else None}
     save(out, manifest, cfg)
+
+
+def static_csv(snap, cfg, out):
+    """static.csv cho production: CSYT model dự báo, thuộc tính (facilities.static_table) và use_<chỉ tiêu>.
+
+    Người dùng chốt 01/12/2026: LightGBM (train trên tập chặt) dự báo mọi CSYT còn hoạt động trong 30 ngày cuối có ít
+    nhất một chỉ tiêu đủ lớn (use_*), như backtest scope all. CSYT mới xuất hiện sau snapshot: chờ lần train sau.
+    """
+    report = pd.read_parquet(snap / 'quality_report.parquet')
+    use = report[[f'use_{f}' for f in cfg['fields']['direct']]]
+    keep = report[use.any(axis=1) & (report.last_active >= report.last_active.max() - pd.Timedelta(days=30))]
+    static = facilities.static_table(keep.assign(pass_relaxed=True), cfg['facilities'])  # chỉ lấy tầng nới
+    static.join(use).to_csv(out / 'static.csv')
 
 
 def provenance():
@@ -324,15 +357,23 @@ def run(snap, cfg, names, smoke=False, tag='', ablation=()):
 
     cuts = cutoffs(b, smoke)
     e, timing, imp = forecasts(long, st, daily, cuts, names, cfg | {'snapshot': snap})  # prophet_prod đọc dữ liệu thô
+    e.to_parquet(out / 'forecasts.parquet', index=False)  # ghi trước khi chấm: lỗi phần báo cáo không mất giờ chạy
     if e.q50.isna().any():
         print(f'CẢNH BÁO: {e.q50.isna().sum():,} điểm không có dự báo: {e[e.q50.isna()].groupby("model").size().to_dict()}')
-    m = metrics.report(e[(e.available_mask > 0) & e.q50.notna()])
+    ok = (e.available_mask > 0) & e.q50.notna()
+    scope = 'tập chặt'
+    if b.get('scope') == 'all' and not smoke:  # chấm phần ngoài tập chặt, trên điểm mọi model đều dự báo
+        print('Tập chặt (đối chiếu run chính):\n' + metrics.score(e[ok & e.strict]).round(3).to_string())
+        ok &= ~e.strict & ok.groupby([e.unique_id, e.ds, e.cutoff]).transform('sum').eq(len(names))
+        used = e.unique_id[ok]
+        scope = (f'chấm {used.str.split("|").str[0].nunique()} CSYT, {used.nunique()} chuỗi ngoài tập chặt; '
+                 'lgbm train trên tập chặt')
+    m = metrics.report(e[ok])
 
-    e.to_parquet(out / 'forecasts.parquet', index=False)
     m.to_parquet(out / 'metrics.parquet')
     (out / 'config.yaml').write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding='utf-8')
     sets = {k: [f'{c:%d/%m/%Y}' for c, v in sorted(cuts.items()) if v == k] for k in ('val', 'test')}
-    md = [f'# Backtest {out.name}', '', f'- Snapshot {snap.name}; {st.csyt_id.nunique()} CSYT, {len(st)} chuỗi (tập chặt)',
+    md = [f'# Backtest {out.name}', '', f'- Snapshot {snap.name}; {st.csyt_id.nunique()} CSYT, {len(st)} chuỗi ({scope})',
           f'- Gốc validation: {", ".join(sets["val"]) or "không"}; test: {", ".join(sets["test"]) or "không"}; '
           f'horizon {cfg["features"]["horizon"]} ngày',
           f'- Nhóm feature lgbm bỏ đi: {", ".join(drop) if drop else "không"}',
@@ -340,7 +381,7 @@ def run(snap, cfg, names, smoke=False, tag='', ablation=()):
     for name, s in m.groupby(level='slice', sort=False):
         md += [f'## {name}', '', '```', s.droplevel('slice').round(3).to_string(), '```', '']
     if 'prophet_prod' in names and len(names) > 1:
-        v = metrics.versus(e[(e.available_mask > 0) & e.q50.notna()])
+        v = metrics.versus(e[ok])
         md += ['## So với ProphetProd (Wilcoxon ghép cặp theo chuỗi)', '', '```', v.round(4).to_string(), '```', '']
         print(v.round(4).to_string())
     if imp is not None:

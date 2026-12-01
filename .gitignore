@@ -2,6 +2,8 @@
 data/
 runs/
 artifacts/
+# model đóng vào image: chỉ commit trên nhánh GitLab (git add -f), không lên GitHub public
+model/
 dashboard/data.js
 
 # Môi trường và bí mật

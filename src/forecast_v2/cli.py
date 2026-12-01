@@ -9,13 +9,19 @@
        python -m forecast_v2.cli calibrate --models lgbm,tide   # A5: hệ số khoảng tin cậy từ run backtest mới nhất
        python -m forecast_v2.cli report                         # A7: báo cáo tổng từ các run trong base.yaml (report)
        python -m forecast_v2.cli evaluate --artifact artifacts/lgbm/20261123-165545 [--snapshot YYYY-MM-DD]
-                                                                # chấm dự báo của artifact bằng số thật của snapshot"""
+                                                                # chấm dự báo của artifact bằng số thật của snapshot
+       python -m forecast_v2.cli predict --artifact model [--snapshot YYYY-MM-DD]   # production: extract 2 năm gần
+                                  # nhất (không có --snapshot), dự báo bằng model có sẵn -> runs/predict_<snapshot>/;
+                                  # ghi DB chỉ khi WRITE_DB=1"""
 import argparse
+import importlib
 import sys
+from datetime import date
 
+import pandas as pd
 import yaml
 
-from forecast_v2 import backtest, extract, facilities, features, quality, weather
+from forecast_v2 import backtest, extract
 from forecast_v2.extract import DATA_DIR, ROOT
 
 
@@ -24,7 +30,7 @@ def main():
         stream.reconfigure(encoding='utf-8')  # stderr: thanh tiến độ tqdm
     p = argparse.ArgumentParser(prog='forecast_v2')
     p.add_argument('command', choices=['extract', 'quality', 'facilities', 'weather', 'features', 'backtest',
-                                        'train-final', 'train-far', 'tune', 'calibrate', 'report', 'evaluate'])
+                                        'train-final', 'train-far', 'tune', 'calibrate', 'report', 'evaluate', 'predict'])
     p.add_argument('--snapshot', help='thư mục con của data/; mặc định: hôm nay (extract), mới nhất (quality)')
     p.add_argument('--config', default=ROOT / 'configs' / 'base.yaml')
     p.add_argument('--models', default='snaive7,mean4', help='backtest: tên model, cách nhau bởi dấu phẩy')
@@ -37,18 +43,29 @@ def main():
     p.add_argument('--trials', type=int, default=10, help='tune: số trial chạy thêm; 0 = chỉ in bảng hội tụ')
     p.add_argument('--start', help='train-far: ngày đầu tiên cần dự báo (YYYY-MM-DD), mặc định hôm nay')
     p.add_argument('--env', help='extract: file cấu hình DB trong forecast_v2/ (vd. .env.prod), mặc định .env')
-    p.add_argument('--artifact', help='evaluate: thư mục artifact có forecast.csv, manifest.json (vd. artifacts/lgbm/<run>)')
+    p.add_argument('--artifact', help='evaluate, predict: thư mục model (vd. artifacts/lgbm/<run>, model)')
     args = p.parse_args()
     if args.env and args.command != 'extract':
         p.error('--env chỉ dùng cho extract')
-    if (args.command == 'evaluate') != bool(args.artifact):
-        p.error('evaluate cần --artifact; --artifact chỉ dùng cho evaluate')
+    if (args.command in ('evaluate', 'predict')) != bool(args.artifact):
+        p.error('evaluate, predict cần --artifact; --artifact chỉ dùng cho hai lệnh này')
     if args.set and (args.command != 'backtest' or not args.tag):  # lệnh khác ghi đè file snapshot dùng chung
         p.error('--set chỉ dùng cho backtest, kèm --tag (run thử không bị calibrate/train-final chọn)')
     if args.command == 'extract':
         if args.env:
             extract.use_env(args.env)
         extract.run(args.snapshot)
+        return
+    if args.command == 'predict':
+        from forecast_v2 import production  # lightgbm: chỉ import khi cần
+        snap = DATA_DIR / args.snapshot if args.snapshot else extract.run(since=date.today().year - 2)
+        fc = production.forecast(ROOT / args.artifact, snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
+        out = ROOT / 'runs' / f'predict_{snap.name}'
+        out.mkdir(parents=True, exist_ok=True)
+        production.wide(fc).to_csv(out / 'forecast.csv', index=False)
+        print(f'Gốc {fc.attrs["cutoff"]:%d/%m/%Y}, dự báo {fc.ds.min():%d/%m/%Y} → {fc.ds.max():%d/%m/%Y}: '
+              f'{fc.csyt_id.nunique()} CSYT. Đã ghi {out / "forecast.csv"}')
+        production.write_db(fc)
         return
     if args.command == 'calibrate':
         backtest.calibration(args.models.split(','))
@@ -89,7 +106,8 @@ def main():
         from forecast_v2 import report  # matplotlib + lightgbm: chỉ import khi cần
         report.run(cfg)
         return
-    {'quality': quality, 'facilities': facilities, 'weather': weather, 'features': features}[args.command].run(snap, cfg)
+    # quality, facilities, weather, features; import khi cần: weather cần xarray, image production không cài
+    importlib.import_module(f'forecast_v2.{args.command}').run(snap, cfg)
 
 
 if __name__ == '__main__':

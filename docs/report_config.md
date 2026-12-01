@@ -235,3 +235,42 @@ Snapshot `data/2026-12-01` (extract DB prod, chỉ đọc; số thật tới 30/
 - Tổng `tong` từng ngày (q50 / thực tế, chỉ điểm được chấm): 25/11 21.836 / 22.451 (−2,7%), 26/11 21.330 / 19.337 (+10,3%), 27/11 21.619 / 20.252 (+6,7%).
 - **Bỏ ERA5 không làm kém trên số thật ngoài mẫu:** hai artifact chênh ≤ 0,6 điểm WAPE ở mọi khoảng, khớp backtest (mục 11).
 - Hạn chế: một gốc, 7 ngày (chỉ h 1–7), ba ngày cuối chưa nạp đủ. Chấm lại khi có snapshot sau ~05/12/2026 để có đủ 7 ngày và thêm h 8–14.
+
+## 13. LightGBM cho CSYT ngoài tập chặt (A6 trên mẫu, 01/12/2026)
+
+Câu hỏi: model LightGBM train trên tập chặt có dùng thẳng được cho CSYT ngoài tập chặt không? Nhóm này hiện chạy Prophet cũ, gồm 3.085 CSYT còn hoạt động có ít nhất một chỉ tiêu ≥ 30 lượt/tháng, chiếm khoảng 80% tổng lượt khám.
+
+- **Cách làm:** `backtest --set backtest.scope=all --set backtest.sample=400 --set backtest.val=[] --tag ngoai-tap-chat` trên snapshot 2026-11-25, chạy snaive7, mean4, lgbm, prophet_prod.
+  - Tại mỗi gốc test, lgbm train trên tập chặt như run chính (config A1, trial 18), rồi dự báo thêm các CSYT ngoài tập chặt (`lgbm.design(train_ids=…)`).
+  - Mẫu ngẫu nhiên 400 CSYT ngoài tập chặt (`random_state=0`), giữ 450 ngày lịch sử trước gốc đầu.
+  - Chấm trên các điểm mọi model đều có dự báo.
+  - Chạy đủ 3.085 CSYT cần khoảng 8 GB RAM và bị dừng vì máy hết RAM, nên chuyển sang mẫu.
+- **Run:** `runs/20261201-125803_snaive7-mean4-lgbm-prophet_prod_ngoai-tap-chat` (log `runs/backtest_ngoai-tap-chat_2026-11-25.log`). Chấm được 351 CSYT, 805 chuỗi, 96.249 điểm; lgbm ~13 phút/gốc. Phần tập chặt in ra để đối chiếu khớp run chính: lgbm test 0,262, prophet_prod 0,425.
+
+| WAPE test (ngoài tập chặt) | lgbm | mean4 | prophet_prod | snaive7 |
+|---|---|---|---|---|
+| **tổng** | **0,319** | 0,414 | 0,538 | 0,564 |
+| h 1–7 / 8–14 / 15–30 | 0,290 / 0,296 / 0,349 | 0,329 / 0,332 / 0,513 | 0,459 / 0,465 / 0,626 | 0,533 / 0,528 / 0,603 |
+| Tết ±21 | 0,411 | 0,618 | 0,656 | 0,688 |
+| ngày lễ | 1,05 | 10,8 | 9,33 | 6,16 |
+| tổng tỉnh × chỉ tiêu | 0,196 | 0,313 | 0,448 | 0,466 |
+| nửa CSYT lớn / nửa nhỏ (theo tổng y) | 0,299 / 0,608 | 0,393 / 0,729 | 0,522 / 0,769 | 0,542 / 0,881 |
+
+- **Theo chỉ tiêu** (lgbm / prophet_prod):
+  - `tong` 0,297 / 0,521;
+  - `luot_kham` 0,297 / 0,506;
+  - `ngoai_tru` 0,611 / 0,887;
+  - `noi_tru` 0,474 / 0,724;
+  - `cap_cuu` 0,421 / 0,507. Riêng chỉ tiêu này mean4 tốt nhất, 0,393.
+- **Theo tuyến** (lgbm / prophet_prod): tuyến 2 0,383 / 0,648; tuyến 3 0,254 / 0,470; tuyến 4 0,439 / 0,647; không rõ tuyến 0,603 / 0,708.
+- **Wilcoxon ghép cặp theo chuỗi:** lgbm tốt hơn prophet_prod ở 89,9% chuỗi (p < 1e-4).
+- **Khoảng tin cậy:** cover80 của lgbm trước hiệu chỉnh là 0,709 (tập chặt 0,756), nên ở nhóm này khoảng hơi hẹp. Hệ số A5 fit trên tập chặt.
+- **MASE trung bình** rất lớn (6,5; tuyến 2 tới 150) ở mọi model, vì vài chuỗi có lịch sử gần như hằng số nên scale gần 0. Trên nhóm này nên đọc WAPE.
+- **Người dùng chốt 01/12/2026:** LightGBM thay Prophet cho mọi CSYT, dùng model `artifacts/lgbm/20261127-123618`, không train lại.
+  - `static.csv` của artifact và `model/` được ghi lại cho mọi CSYT còn hoạt động trong 30 ngày cuối snapshot có ít nhất một `use_*`: 2.791 CSYT, 336 tập chặt, 6.494 chuỗi. `backtest.static_csv`, cũng là cách `train-final` ghi từ nay.
+  - Bản cũ chỉ có tập chặt giữ ở `static_335.csv`.
+- **`predict` mọi CSYT** trên snapshot 2026-12-01:
+  - gốc 27/11/2026: các ngày 28–30/11 còn đang nạp, dưới 85% số CSYT đã báo cáo;
+  - dự báo 28/11 → 27/12/2026, đủ 2.791 CSYT;
+  - 90 giây, RAM đỉnh 4,2 GB, nhờ chỉ đọc 2 năm và giữ 450 ngày feature; dự báo giống hệt bản đọc đủ lịch sử;
+  - k8s đặt request 4 GiB, limit 6 GiB.
