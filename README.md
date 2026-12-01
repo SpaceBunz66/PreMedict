@@ -213,7 +213,7 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | `dashboard/` | trang xem dự báo |
 | `scripts/check_db.py` | so một DB với snapshot đã có (chỉ đọc) |
 | `Dockerfile`, `requirements-serve.txt`, `k8s/` | image production và manifest k8s (mục 10) |
-| `model/` | model đóng vào image; chỉ có trên nhánh GitLab `forecast_v2`, không lên GitHub (mục 10) |
+| `model/` | model đóng vào image; chỉ có trên nhánh `forecast_v2` (repo này và GitLab), không lên GitHub (mục 10) |
 | `data/`, `runs/`, `artifacts/` | snapshot, kết quả backtest, model; **chỉ ở máy local, không commit** (dữ liệu y tế) |
 
 ## 9. Lỗi thường gặp
@@ -252,35 +252,41 @@ Các endpoint `GET /health`, `GET /provinces`, `POST /predict/ma_csyt`, `/predic
 - `ma_tinh` phải là mã tỉnh hiện tại của CSYT, tức mã sau sáp nhập 07/2025.
 - Các endpoint ghi DB (`datamart_csyt`, `datamart_csyt_all`) trả `inserted: 0` khi `WRITE_DB` tắt.
 
-### Hai nhánh git
+### Code nằm ở đâu
 
-| Nhánh | Remote | Nội dung |
+| Nơi | Nhánh | Nội dung |
 |---|---|---|
-| `master` | `origin` (GitHub, public, lưu trữ cá nhân) | chỉ code; `model/` bị `.gitignore` |
-| `forecast_v2` | `gitlab` (repo `python_ai_predict`, nhánh `develop` giữ nguyên) | code của `master` + thư mục `model/` |
+| repo này (thư mục `forecast_v2/`; remote `origin` = GitHub public, lưu trữ cá nhân) | `master` | chỉ code; `model/` bị `.gitignore` |
+| repo này | `forecast_v2` | `master` + thư mục `model/`; không push lên GitHub |
+| GitLab `python_ai_predict` (bản clone trên máy: `D:\VNPT\python_ai_predict`) | `forecast_v2` | tách từ `develop`: code `prophet-api` cũ ở gốc + thư mục con `forecast_v2/` (đưa vào bằng `git subtree`, giữ lịch sử commit). `develop` giữ nguyên |
 
-Hook `.git/hooks/pre-push` trên máy dev chặn mọi lần push có `model/` hoặc `data/` lên GitHub. Hook chỉ nằm trên máy, không nằm trong repo: clone ở máy khác thì phải chép hook sang.
+Hook `.git/hooks/pre-push` của repo này chặn mọi lần push có `model/` hoặc `data/` lên GitHub. Hook chỉ nằm trên máy, không nằm trong repo: clone ở máy khác thì phải chép hook sang.
 
 ### Mỗi lần đưa model mới lên
 
 ```powershell
 # 1. Train lại trên laptop (mục 4): extract → quality → facilities → features → backtest → calibrate → train-final
 #    -> artifacts/lgbm/<giờ>/ (có static.csv). Kiểm tra số liệu trước khi đưa lên.
-# 2. Cập nhật nhánh GitLab
+# 2. Nhánh forecast_v2 của repo này: code mới nhất + model mới
 git checkout forecast_v2
 git merge master
 $a = "artifacts/lgbm/<giờ>"
 Copy-Item "$a/lgbm_q10.txt","$a/lgbm_q50.txt","$a/lgbm_q90.txt","$a/config.yaml","$a/manifest.json","$a/static.csv","$a/interval_factors_lgbm.csv" model/ -Force
 git add -f model
 git commit -m "model: artifacts/lgbm/<giờ>"
-git push gitlab forecast_v2
 git checkout master
-# 3. Build image (cần Docker Desktop đang chạy) rồi push lên registry của cụm k8s
-docker build -t <REGISTRY>/forecast-v2:<giờ> .
+# 3. Đưa lên GitLab: kéo nhánh forecast_v2 của repo này vào thư mục con forecast_v2/ của bản clone GitLab
+cd D:\VNPT\python_ai_predict
+git checkout forecast_v2
+git pull
+git subtree pull --prefix=forecast_v2 D:/VNPT/python_ai_predict-develop/forecast_v2 forecast_v2 -m "forecast_v2: model <giờ>"
+git push origin forecast_v2
+# 4. Build image từ thư mục con (cần Docker Desktop đang chạy) rồi push lên registry của cụm k8s
+docker build -t <REGISTRY>/forecast-v2:<giờ> forecast_v2
 docker push <REGISTRY>/forecast-v2:<giờ>
-# 4. Sửa image: REGISTRY/forecast-v2:TAG trong k8s/api.yaml và k8s/cronjob.yaml, rồi apply
-kubectl -n dms-pm1-v20 create secret generic forecast-v2-db --from-env-file=.env   # chỉ lần đầu
-kubectl apply -f k8s/
+# 5. Sửa image: REGISTRY/forecast-v2:TAG trong forecast_v2/k8s/api.yaml và forecast_v2/k8s/cronjob.yaml, rồi apply
+kubectl -n dms-pm1-v20 create secret generic forecast-v2-db --from-env-file=<file .env>   # chỉ lần đầu
+kubectl apply -f forecast_v2/k8s/
 ```
 
 Thử image trên máy trước khi push:
