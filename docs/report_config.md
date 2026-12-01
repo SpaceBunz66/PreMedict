@@ -216,3 +216,22 @@ Chỉ đánh giá, không train (quy ước mục 1). Dự báo `artifacts/lgbm/
   - train-final `artifacts/lgbm/20261127-123618` (không ERA5): 335 CSYT, 819 chuỗi, 8,89 triệu mẫu, 1.035 giây, git 6960a93 (`git_dirty` do đang sửa mục `report:` của `base.yaml`, không đổi phần train). Tổng q50 `tong` 7 ngày đầu 1.331 · 26.887 · 25.956 · 26.543 · 3.263 · 2.997 · 29.418 (artifact A3 `20261126-184100`: 1.355 · 26.836 · 25.759 · 26.312 · 3.206 · 3.005 · 29.462). Dashboard `data.js` dựng lại từ artifact này.
   - Báo cáo tổng `runs/20261127-125554_report`: run chính A1, dòng ablation "A3 + ERA5" = run `20261126-170023_...`. `docs/report_summary.md` cập nhật số A1.
 - **Người dùng chốt 27/11/2026 (production):** CSYT ngoài tập chặt giữ Prophet cũ; LightGBM chỉ dự báo 335 CSYT tập chặt. Deploy k8s (làm sau): retrain chạy trên laptop/máy dev (làm tay, kiểm tra số trước khi đưa lên), model (~12 MB) đóng vào image, mỗi lần retrain build image mới; k8s chỉ chạy dự báo hằng ngày từ model trong image, không cần PVC hay pod RAM lớn.
+
+## 12. Đánh giá ngoài mẫu model production bằng số thật tới 30/11/2026 (01/12/2026)
+
+Snapshot `data/2026-12-01` (extract DB prod, chỉ đọc; số thật tới 30/11/2026). `evaluate --snapshot 2026-12-01` cho hai artifact cùng train tới 23/11/2026: `artifacts/lgbm/20261127-123618` (production, không ERA5) và `20261126-184100` (có ERA5). Kết quả: `<artifact>/eval_2026-12-01.md`, `.parquet`. Chấm 4.945/5.733 điểm 7 ngày đầu (h 1–7), 819 chuỗi, 335 CSYT; snaive7, mean4 để so.
+
+- **Ngày 28–30/11 chưa nạp đủ:** tỷ lệ CSYT báo cáo 0,83 · 0,66 · 0,82 (ngày thường ~0,98, cuối tuần trước 0,95 · 0,93), mọi model lệch dương 18–28% ở ba ngày này. Ngưỡng `last_day_min_share` 0,5 không bắt được nên `evaluate` vẫn tính; bảng dưới tách riêng.
+
+  | WAPE (bias) | lgbm không ERA5 | lgbm có ERA5 | snaive7 | mean4 |
+  |---|---|---|---|---|
+  | 24–27/11 (đã nạp đủ, có lễ 24/11) | **0,240** (+0,021) | 0,241 (+0,014) | 0,597 | 0,586 |
+  | 25–27/11 (ngày thường) | **0,219** (+0,044) | 0,219 (+0,037) | 0,257 | 0,261 |
+  | 28–30/11 (đang nạp) | 0,394 (+0,236) | 0,388 (+0,230) | 0,434 | 0,426 |
+  | cả 7 ngày (`eval_2026-12-01.md`) | 0,266 (+0,058) | 0,267 (+0,051) | 0,569 | 0,559 |
+
+- cover80 (đã hiệu chỉnh A5) 24–27/11: 0,84 / 0,85; cả 7 ngày 0,853 / 0,857. Tổng tỉnh × chỉ tiêu 7 ngày: 0,145 / 0,152.
+- **Lễ 24/11 (Ngày Văn hóa VN, nghỉ lần đầu):** thực tế `tong` 2.691 lượt, q50 1.331 (q90 6.291); WAPE ngày lễ 0,71, bias −0,48 (dự báo thấp hơn), trong khi snaive7/mean4 dự báo như ngày thường (WAPE ~8). Model nhận đúng là ngày nghỉ.
+- Tổng `tong` từng ngày (q50 / thực tế, chỉ điểm được chấm): 25/11 21.836 / 22.451 (−2,7%), 26/11 21.330 / 19.337 (+10,3%), 27/11 21.619 / 20.252 (+6,7%).
+- **Bỏ ERA5 không làm kém trên số thật ngoài mẫu:** hai artifact chênh ≤ 0,6 điểm WAPE ở mọi khoảng, khớp backtest (mục 11).
+- Hạn chế: một gốc, 7 ngày (chỉ h 1–7), ba ngày cuối chưa nạp đủ. Chấm lại khi có snapshot sau ~05/12/2026 để có đủ 7 ngày và thêm h 8–14.
