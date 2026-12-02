@@ -65,6 +65,47 @@ def test_write_db_off_by_default(run, monkeypatch):
     assert production.write_db(run[0]) == 0
 
 
+def test_write_db_locks_before_delete_insert(run, monkeypatch):
+    sql = []
+
+    class Fake:  # kết nối giả: ghi lại thứ tự câu lệnh, không chạm DB
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def close(self): pass
+        def cursor(self): return self
+        def execute(self, q, args=None): sql.append(q)
+
+    monkeypatch.setenv('WRITE_DB', '1')
+    for k in ('DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'):
+        monkeypatch.setenv(k, '0')
+    monkeypatch.setattr(production.extract, 'load_env', lambda *a: None)
+    monkeypatch.setattr(production.psycopg2, 'connect', lambda **kw: Fake())
+    monkeypatch.setattr(production, 'execute_values', lambda cur, q, rows: sql.append(q))
+    assert production.write_db(run[0]) == 2 * FAST['features']['horizon']
+    assert [q.split()[0] for q in sql] == ['SELECT', 'DELETE', 'INSERT'] and 'advisory' in sql[0]
+
+
+def test_refresh_failure_waits_before_retry(monkeypatch):
+    from forecast_v2 import api
+    monkeypatch.setattr(api, '_state', {'day': None, 'fc': None, 'error': None})
+    monkeypatch.setattr(api.extract, 'run', lambda *a, **kw: 1 / 0)
+    api._busy.set()
+    api._refresh()  # như luồng nền do _kick mở
+    started = []
+
+    class Thread:
+        def __init__(self, **kw): pass
+        def start(self): started.append(1)
+
+    monkeypatch.setattr(api.threading, 'Thread', Thread)
+    api._kick()
+    assert not started and 'division' in api._state['error']  # vừa lỗi: không đọc DB lại ngay
+    api._state['failed'] -= api.RETRY_SECONDS + 1
+    api._kick()
+    assert started == [1]
+    api._busy.clear()
+
+
 @pytest.fixture
 def client(run, monkeypatch):
     from forecast_v2 import api

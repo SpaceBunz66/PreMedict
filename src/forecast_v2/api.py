@@ -13,6 +13,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -27,6 +28,8 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 MODEL_DIR = Path(os.environ.get('MODEL_DIR', 'model'))
 # Snapshot riêng của API (không phải data/): mỗi lần làm mới xóa snapshot cũ trong thư mục này
 DATA = Path(os.environ.get('SERVE_DATA_DIR', Path(tempfile.gettempdir()) / 'forecast_v2_serve'))
+# Lỗi thì 30 phút sau mới thử lại: mỗi lần làm mới đọc 2 năm DB prod (~3 phút) mà probe /health gọi 30 giây/lần
+RETRY_SECONDS = 1800
 app = Flask(__name__)
 
 _state = {'day': None, 'fc': None, 'error': None}
@@ -45,15 +48,16 @@ def _refresh():
         logging.info(f'Dự báo mới: gốc {fc.attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT')
     except Exception as e:
         logging.exception('Làm mới dự báo lỗi')
-        _state['error'] = str(e)
+        _state.update(error=str(e), failed=time.time())
     finally:
         _busy.clear()
 
 
 def _kick():
-    """Sang ngày mới (hoặc chưa có dự báo) thì làm mới ở luồng nền, một luồng một lúc."""
+    """Sang ngày mới (hoặc chưa có dự báo) thì làm mới ở luồng nền, một luồng một lúc; lần trước lỗi thì chờ RETRY_SECONDS."""
     with _lock:
-        if _state['day'] != date.today() and not _busy.is_set():
+        if (_state['day'] != date.today() and not _busy.is_set()
+                and time.time() - _state.get('failed', 0) > RETRY_SECONDS):
             _busy.set()
             threading.Thread(target=_refresh, daemon=True).start()
 

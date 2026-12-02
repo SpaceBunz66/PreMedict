@@ -236,13 +236,14 @@ Một image `forecast-v2` (`Dockerfile`) chứa code `src/`, lịch `calendar/` 
 | Workload | File | Làm gì |
 |---|---|---|
 | API (Deployment + Service NodePort, cổng 5000) | `k8s/api.yaml` | các endpoint theo CSYT, giữ nguyên request/response JSON của `prophet-api` |
-| CronJob 03:00 hằng ngày | `k8s/cronjob.yaml` | `predict`: đọc DB 2 năm gần nhất (chỉ đọc), dự báo 30 ngày cho mọi CSYT của model, ghi DB chỉ khi `WRITE_DB=1` |
+| CronJob 03:00 hằng ngày | `k8s/cronjob.yaml` | `predict`: đọc DB 2 năm gần nhất (chỉ đọc), dự báo 30 ngày cho mọi CSYT của model, ghi DB chỉ khi `WRITE_DB=1`. Đang tạm dừng (`suspend: true`) tới khi bật ghi DB |
 
 `prophet-api` cũ vẫn chạy cho các phần chưa chuyển: dự báo cấp tỉnh theo `data_code`, `/train`, A91 và job dự báo theo xã.
 
 - **Model:** LightGBM train trên tập chặt, dự báo mọi CSYT còn hoạt động có ít nhất một chỉ tiêu đủ lớn. Danh sách CSYT nằm trong `model/static.csv`. CSYT mới lên hệ thống sau lần train cuối phải chờ lần train sau mới có dự báo.
 - **Chỉ tiêu:** model dự báo trực tiếp 5 chỉ tiêu (`tong`, `luot_kham`, `ngoai_tru`, `noi_tru`, `cap_cuu`). 15 chỉ tiêu còn lại của bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` (BHYT, vào/ra viện, tai nạn…) bằng dự báo `tong` nhân tỉ lệ chỉ tiêu/`tong` của 28 ngày gần nhất.
-- **Ngày bắt đầu dự báo:** sau ngày cuối có dữ liệu đã nạp đủ. DB trễ khoảng 2 ngày, nên các ngày còn đang nạp (dưới 85% số CSYT đã báo cáo) không được dùng làm gốc dự báo.
+- **Ngày bắt đầu dự báo:** sau ngày cuối có dữ liệu đã nạp đủ. DB trễ khoảng 2 ngày, nên các ngày còn đang nạp (dưới 85% số CSYT đã báo cáo) không được dùng làm gốc dự báo. Khi DB nạp thiếu kéo dài (như 28/09–16/10/2026), gốc đứng yên và log có cảnh báo `Gốc dự báo … cũ hơn 7 ngày`; xem `last_data_date` trong response.
+- **Lỗi khi làm mới dự báo:** API vẫn trả bản dự báo cũ và 30 phút sau mới đọc DB lại.
 
 ### API: giống và khác code cũ
 
@@ -300,4 +301,4 @@ curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: applica
 
 ### Bật ghi DB
 
-`WRITE_DB` mặc định là `"0"` trong image và trong cả hai manifest. Khi bật `"1"`, service ghi bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` giống code cũ: xóa rồi chèn theo `(ma_tinh, csyt_id, time_id)`. Chỉ bật khi đã so sánh xong với service cũ và được duyệt. Trước khi bật phải tắt job ghi dự báo theo CSYT của `prophet-api` (chạy mỗi 2 ngày lúc 00:00), nếu không hai service sẽ ghi đè lên nhau.
+`WRITE_DB` mặc định là `"0"` trong image và trong cả hai manifest. Khi bật `"1"`, service ghi bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` giống code cũ: xóa rồi chèn theo `(ma_tinh, csyt_id, time_id)`. Chỉ bật khi đã so sánh xong với service cũ và được duyệt. Trước khi bật phải tắt job ghi dự báo theo CSYT của `prophet-api` (chạy mỗi 2 ngày lúc 00:00), nếu không hai service sẽ ghi đè lên nhau. Khi bật, đổi `WRITE_DB` thành `"1"` trong cả hai manifest và bỏ dòng `suspend: true` trong `k8s/cronjob.yaml`. Các lần ghi của forecast_v2 (API, CronJob) tự xếp hàng bằng khóa `pg_advisory_xact_lock` nên không tạo dòng trùng; khóa này không áp dụng cho `prophet-api` cũ.

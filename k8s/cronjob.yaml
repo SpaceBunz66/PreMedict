@@ -7,6 +7,7 @@ metadata:
   name: forecast-v2-predict
   namespace: dms-pm1-v20
 spec:
+  suspend: true                    # WRITE_DB=0 thì kết quả mất cùng pod: tạm dừng, bỏ dòng này khi đổi WRITE_DB sang "1"
   schedule: "0 3 * * *"
   timeZone: Asia/Ho_Chi_Minh       # cần k8s >= 1.27; cụm cũ hơn thì bỏ dòng này và đổi lịch sang giờ UTC ("0 20 * * *")
   concurrencyPolicy: Forbid

@@ -51,6 +51,9 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     use = static[[f'use_{f}' for f in cfg['fields']['direct']]]
     daily, _ = clean.merge_provinces(clean.load_raw(snap, since=since))
     cutoff = cutoff_day(daily, min_share)
+    if cutoff < pd.Timestamp.today().normalize() - pd.Timedelta(days=7):  # bình thường DB trễ ~2–4 ngày
+        # Giữ gốc cũ (dự báo từ ngày chỉ 9–46% CSYT có số như 28/09–16/10/2026 còn tệ hơn) nhưng phải báo ra log
+        logging.warning(f'Gốc dự báo {cutoff:%d/%m/%Y} cũ hơn 7 ngày: DB đang nạp thiếu, phần đầu dự báo là ngày đã qua')
     long, st, _ = features.table(daily, use, static, None, None, cfg)
     # Feature tại gốc chỉ cần 450 ngày (rolling 365, cùng kỳ năm trước ≤ 384 ngày quanh Tết); mọi CSYT: RAM 5,4 → 4,2 GB
     long = long[long.ds > cutoff - pd.Timedelta(days=450)]
@@ -101,6 +104,9 @@ def write_db(fc):
     with closing(psycopg2.connect(host=os.environ['DB_HOST'], port=int(os.environ['DB_PORT']),
                                   dbname=os.environ['DB_NAME'], user=os.environ['DB_USER'],
                                   password=os.environ['DB_PASSWORD'])) as conn, conn, conn.cursor() as cur:
+        # Bảng không có khóa duy nhất (ma_tinh, csyt_id, time_id): hai lần ghi chồng nhau (API, CronJob, nhiều pod) để
+        # lại dòng trùng. Khóa theo tên này bắt chúng ghi lần lượt, tự nhả khi commit/rollback.
+        cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (TABLE,))
         execute_values(cur, f'DELETE FROM {TABLE} t USING (VALUES %s) AS v(ma_tinh, csyt_id, time_id) '
                             'WHERE t.ma_tinh = v.ma_tinh AND t.csyt_id = v.csyt_id AND t.time_id = v.time_id',
                        [r[:3] for r in rows])
