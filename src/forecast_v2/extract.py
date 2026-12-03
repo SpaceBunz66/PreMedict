@@ -1,6 +1,6 @@
 """P0: trích dữ liệu từ DB ra Parquet, chỉ đọc (plan §0, §P0).
 
-Đầu ra: data/<YYYY-MM-DD>/{daily_<năm>.parquet, facilities.parquet, provinces_config.parquet}.
+Đầu ra: data/<YYYY-MM-DD>/{daily_<năm>.parquet, facilities.parquet, provinces_config.parquet, a91.parquet}.
 """
 import io
 import os
@@ -107,5 +107,12 @@ def run(snapshot=None, since=None):
 
         cur.execute('SELECT ma_tinh, trang_thai FROM hoc.config_tinh_dtm_kcb')
         _frame(cur).astype({'ma_tinh': 'string'}).to_parquet(out / 'provinces_config.parquet', index=False)
+
+        # Ca A90/A91 theo CSYT và tháng cho production.a91 (lọc CSYT như predict_a91.py cũ); ~4 nghìn dòng nên lấy từ 2021
+        cur.execute("SELECT ma_tinh, csyt_id, time_id / 100 AS ym, SUM(so_luong) AS so_luong FROM hoc.dtm_hoc_kcb_ma_benh a "
+                    "WHERE ma_benh IN ('A90', 'A91') AND time_id >= 20210101 "
+                    "AND EXISTS (SELECT 1 FROM hoc.dm_coso_kcb b WHERE b.ma_bv = a.csyt_id) GROUP BY 1, 2, 3")
+        _frame(cur).astype({'ma_tinh': str, 'csyt_id': str, 'ym': 'int32', 'so_luong': float}).to_parquet(
+            out / 'a91.parquet', index=False)
     print(f'Đã ghi {out}')
     return out

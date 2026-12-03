@@ -1,5 +1,6 @@
-# Image production forecast_v2 (plan §8): một image cho cả API (mặc định) và job dự báo hằng ngày (k8s/cronjob.yaml).
-# Model đóng sẵn trong model/ (copy từ artifacts/lgbm/<run> sau mỗi lần train-final, xem README mục Deploy).
+# Image production forecast_v2 (plan §8): API thay prophet-api cũ, tự làm mới dự báo, ghi DB và chạy job AI mỗi ngày.
+# Model đóng sẵn trong model/ (copy từ artifacts/lgbm/<run> sau mỗi lần train-final, xem README mục 10).
+# Nhánh GitLab forecast_v2 có bản ở gốc repo (Dockerfile gốc, đường dẫn forecast_v2/...): sửa ở đây thì sửa cả bản đó.
 FROM python:3.11-slim
 
 # LightGBM cần OpenMP (libgomp1); tzdata để TZ=Asia/Ho_Chi_Minh có hiệu lực (ngày của snapshot, lịch dự báo)

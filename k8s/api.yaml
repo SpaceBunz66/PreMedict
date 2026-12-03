@@ -1,6 +1,7 @@
-# API forecast_v2: endpoint theo CSYT giữ hợp đồng prophet-api cũ (forecast_v2/api.py). prophet-api cũ vẫn chạy song song
-# (cấp tỉnh, A91, job theo xã, CSYT ngoài model). Sửa REGISTRY/forecast-v2:TAG thành image đã push (README mục Deploy).
-# Secret DB: kubectl -n dms-pm1-v20 create secret generic forecast-v2-db --from-env-file=.env   (DB_HOST … DB_PASSWORD)
+# API forecast_v2 thay prophet-api cũ, giữ hợp đồng mọi endpoint (forecast_v2/api.py). Chỉ dùng khi tạo deployment
+# riêng; nhánh GitLab forecast_v2 deploy bằng cách thay image của deployment python-ai-predict (README mục 10).
+# Sửa REGISTRY/forecast-v2:TAG thành image đã push. Secret: kubectl -n dms-pm1-v20 create secret generic forecast-v2-db
+# --from-env-file=<file>   (DB_HOST … DB_PASSWORD; job AI: HOC_API_URL, PREDICT_API_URL, PREDICT_TOKEN)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,7 +22,7 @@ spec:
           ports: [{containerPort: 5000, name: http}]
           envFrom: [{secretRef: {name: forecast-v2-db}}]
           env:
-            - {name: WRITE_DB, value: "0"}   # "1" chỉ khi đã duyệt ghi DB (plan §8 bước 4) và prophet-api thôi ghi các CSYT này
+            - {name: WRITE_DB, value: "0"}   # "1": ghi bảng dự báo CSYT mỗi ngày và chạy job AI; chỉ bật khi đã duyệt ghi DB
             - {name: TZ, value: Asia/Ho_Chi_Minh}
           resources:
             requests: {cpu: 500m, memory: 4Gi}

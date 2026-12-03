@@ -18,7 +18,8 @@ from test_no_leakage import DAYS, inputs  # noqa: E402
 
 @pytest.fixture(scope='module')
 def run(tmp_path_factory):
-    """Model train trên dữ liệu tổng hợp, ghi như train-final; snapshot có đủ 20 chỉ tiêu (bhyt = tong / 2)."""
+    """Model train trên dữ liệu tổng hợp, ghi như train-final; snapshot có đủ 20 chỉ tiêu (bhyt = tong / 2), thêm CSYT
+    nhỏ 'c' ngoài model (tỉnh 25, 60 ngày cuối: 10 lượt ngày thường, 0 cuối tuần) và a91.parquet."""
     tmp = tmp_path_factory.mktemp('prod')
     daily, report, static, *_ = inputs(False)
     long, st, last = features.table(daily, report, static, None, None, FAST)
@@ -33,16 +34,22 @@ def run(tmp_path_factory):
                                                                                  index=False)
     snap = tmp / f'{DAYS[-1] + pd.Timedelta(days=1):%Y-%m-%d}'
     snap.mkdir()
-    raw = daily.assign(time_id=daily.ds.dt.strftime('%Y%m%d').astype('int32'), bhyt=daily.tong / 2,
-                       **{f: 0.0 for f in PREDICT_FIELDS if f not in daily and f != 'bhyt'})
+    days = DAYS[-60:]
+    small = pd.DataFrame({'csyt_id': 'c', 'ma_tinh': '25', 'ds': days,
+                          **{f: np.where(days.dayofweek < 5, 10.0, 0.0) for f in FAST['fields']['direct']}})
+    raw = pd.concat([daily, small], ignore_index=True)
+    raw = raw.assign(time_id=raw.ds.dt.strftime('%Y%m%d').astype('int32'), bhyt=raw.tong / 2,
+                     **{f: 0.0 for f in PREDICT_FIELDS if f not in raw and f != 'bhyt'})
     raw[['ma_tinh', 'csyt_id', 'time_id', *PREDICT_FIELDS]].to_parquet(snap / 'daily_2025.parquet', index=False)
-    return production.forecast(model, snap), lgbm.predict(model, df, fs, last, FAST), last
+    pd.DataFrame({'ma_tinh': ['24', '24', '24', '99'], 'csyt_id': ['a', 'a', 'a', 'zz'],
+                  'ym': [202302, 202402, 202502, 202503], 'so_luong': [3.0, 6.0, 9.0, 12.0]}).to_parquet(snap / 'a91.parquet')
+    return production.forecast(model, snap), lgbm.predict(model, df, fs, last, FAST), last, snap
 
 
 def test_forecast_all_fields(run):
-    fc, direct, last = run
+    fc, direct, last, _ = run
     assert fc.attrs['cutoff'] == last
-    assert len(fc) == 2 * len(PREDICT_FIELDS) * FAST['features']['horizon'] and fc.q50.notna().all()
+    assert len(fc) == 3 * len(PREDICT_FIELDS) * FAST['features']['horizon'] and fc.q50.notna().all()
     direct[['csyt_id', 'field']] = direct.unique_id.str.split('|', expand=True)
     m = fc.merge(direct, on=['csyt_id', 'field', 'ds'])
     assert len(m) == 2 * 2 * FAST['features']['horizon']  # tong, luot_kham của 2 CSYT
@@ -56,7 +63,7 @@ def test_forecast_all_fields(run):
 def test_wide_matches_old_table(run):
     w = production.wide(run[0])
     assert w.columns.tolist() == ['ma_tinh', 'csyt_id', 'time_id', *PREDICT_FIELDS]
-    assert len(w) == 2 * FAST['features']['horizon'] and w.time_id.iloc[0] == int(f'{run[2] + pd.Timedelta(days=1):%Y%m%d}')
+    assert len(w) == 3 * FAST['features']['horizon'] and w.time_id.iloc[0] == int(f'{run[2] + pd.Timedelta(days=1):%Y%m%d}')
 
 
 def test_write_db_off_by_default(run, monkeypatch):
@@ -80,14 +87,14 @@ def test_write_db_locks_before_delete_insert(run, monkeypatch):
         monkeypatch.setenv(k, '0')
     monkeypatch.setattr(production.extract, 'load_env', lambda *a: None)
     monkeypatch.setattr(production.psycopg2, 'connect', lambda **kw: Fake())
-    monkeypatch.setattr(production, 'execute_values', lambda cur, q, rows: sql.append(q))
-    assert production.write_db(run[0]) == 2 * FAST['features']['horizon']
+    monkeypatch.setattr(production, 'execute_values', lambda cur, q, rows, **kw: sql.append(q))
+    assert production.write_db(run[0]) == 3 * FAST['features']['horizon']
     assert [q.split()[0] for q in sql] == ['SELECT', 'DELETE', 'INSERT'] and 'advisory' in sql[0]
 
 
 def test_refresh_failure_waits_before_retry(monkeypatch):
     from forecast_v2 import api
-    monkeypatch.setattr(api, '_state', {'day': None, 'fc': None, 'error': None})
+    monkeypatch.setattr(api, '_state', {'day': None, 'fc': None, 'error': None, 'ai_day': date.today()})
     monkeypatch.setattr(api.extract, 'run', lambda *a, **kw: 1 / 0)
     api._busy.set()
     api._refresh()  # như luồng nền do _kick mở
@@ -109,7 +116,10 @@ def test_refresh_failure_waits_before_retry(monkeypatch):
 @pytest.fixture
 def client(run, monkeypatch):
     from forecast_v2 import api
-    monkeypatch.setattr(api, '_state', {'day': date.today(), 'fc': run[0], 'error': None})  # không đọc DB
+    fc, *_, snap = run
+    province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
+    monkeypatch.setattr(api, '_state', {'day': date.today(), 'fc': fc, 'pv': production.province(fc),  # không đọc DB
+                                        'a91': production.a91(snap, province_of), 'error': None, 'ai_day': date.today()})
     monkeypatch.delenv('WRITE_DB', raising=False)
     return api.app.test_client()
 
@@ -138,3 +148,80 @@ def test_api_errors_like_old(client):
         r = client.post('/predict/ma_csyt', json=body)
         assert r.status_code == 200 and 'error' in r.get_json()
     assert client.get('/health').get_json() == {'status': 'ok', 'message': 'API is running'}
+
+
+def test_small_csyt_mean4_and_province(run):
+    fc, _, last, _ = run
+    c = fc[fc.csyt_id == 'c']
+    assert (c.ma_tinh == '25').all() and c.ds.min() == last + pd.Timedelta(days=1)
+    t = c[c.field == 'tong']
+    np.testing.assert_allclose(t.q50, np.where(t.ds.dt.dayofweek < 5, 10, 0))  # trung bình 4 ngày cùng thứ
+    assert (c[c.field == 'bhyt'].q50.to_numpy() == t.q50.to_numpy() / 2).all()
+    pv = production.province(fc)
+    tong = fc[fc.field == 'tong'].groupby(['ma_tinh', 'ds']).q50.sum()
+    np.testing.assert_allclose(pv[pv.field == 'tong'].set_index(['ma_tinh', 'ds']).q50.loc[tong.index], tong)
+    assert set(pv.ma_tinh) == {'24', '25'}
+
+
+def test_a91_seasonal_mean(run):
+    fc, *_, snap = run
+    a = production.a91(snap, fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh).set_index(['ma_tinh', 'ds']).yhat
+    assert a['24', '2026-02-01'] == 6.0 and a['99', '2026-03-01'] == 4.0  # (9+6+3)/3; 12/3 (zz: mã tỉnh của dòng)
+    assert (a['25'] == 0).all() and len(a['24']) == 12
+
+
+def test_api_province_like_old(client, run):
+    fc, *_ = run
+    pv = production.province(fc)
+    tong = pv[(pv.ma_tinh == '24') & (pv.field == 'tong')].q50.to_numpy()
+    r = client.post('/predict', json={'province': '24', 'data_code': 'DTV_DASH_NGAY_BHYT', 'column': 'ko_the',
+                                      'periods': 3}).get_json()
+    assert set(r) == {'province', 'data_code', 'column', 'forecasts'} and set(r['forecasts'][0]) == {'ds', 'yhat'}
+    np.testing.assert_allclose([f['yhat'] for f in r['forecasts']], tong[:3] / 2, atol=0.01)  # ko_the = tong − bhyt
+    r = client.post('/predict', json={'province': '24', 'data_code': 'A91', 'column': 'so_luong', 'periods': 2}).get_json()
+    assert [f['yhat'] for f in r['forecasts']] == [6.0, 0.0]
+
+    day = f'{run[2] + pd.Timedelta(days=3):%Y-%m-%d}'
+    r = client.post('/predict/daterange', json={'province': '25', 'data_code': 'DTV_DASH_NGAY_LK', 'column': 'luot_kham',
+                                                'target_date': day}).get_json()
+    assert set(r) == {'province', 'column', 'target_date', 'predicted_value', 'yhat_lower', 'yhat_upper', 'data_code'}
+    r = client.post('/predict/daterange', json={'province': '24', 'data_code': 'A91', 'column': 'so_luong',
+                                                'start_date': '2026-02-15', 'end_date': '2026-04-20'}).get_json()
+    assert [f['yhat'] for f in r['forecasts']] == [6.0, 0.0, 0.0] and set(r['forecasts'][0]) == {'ds', 'yhat'}
+
+    r = client.post('/predict/datamart', json={'target_date': day}).get_json()
+    assert r['dry_run'] and [x['province'] for x in r['results']] == ['24', '25']
+    assert set(r['results'][1]['predicted_values']) == set(PREDICT_FIELDS) - {'dung_tuyen', 'trai_tuyen'}
+    assert client.post('/train/all').get_json()['status'] == 'skipped'
+    for body in ({'province': '24', 'data_code': 'X', 'column': 'y'}, {'province': '01', 'data_code': 'A91', 'column': 'so_luong'}):
+        r = client.post('/predict', json=body)
+        assert r.status_code == 200 and 'error' in r.get_json()
+
+
+def test_ai_job_off_without_write_db_and_filters_cases(monkeypatch):
+    from forecast_v2 import ai_job
+    monkeypatch.delenv('WRITE_DB', raising=False)
+    monkeypatch.setattr(ai_job.requests, 'get', lambda *a, **kw: pytest.fail('WRITE_DB tắt: không gọi API'))
+    ai_job.run_daily_predict()
+
+    class Resp:
+        status_code = 200
+        def __init__(self, body): self.body = body
+        def raise_for_status(self): pass
+        def json(self): return self.body
+
+    wards = [{'ward_code': 'w1'}, {'ward_code': 'w2'}]
+    cases = {'Tất cả': [{'ward_code': 'w1', 'disease_name': 'X'}] * 9,  # bị bỏ: tránh nhân đôi
+             'X': [{'ward_code': 'w1', 'disease_name': 'X'}, {'ward_code': 'w9', 'disease_name': 'X'}],
+             'Y': [{'ward_code': 'w2', 'disease_name': 'Y'}]}
+    sent, saved = [], []
+    for k, v in {'WRITE_DB': '1', 'HOC_API_URL': 'http://hoc', 'PREDICT_API_URL': 'http://ai', 'PREDICT_TOKEN': 't'}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(ai_job, 'provinces', lambda: ['24'])
+    monkeypatch.setattr(ai_job.requests, 'get', lambda *a, **kw: Resp({'wards': wards, 'cases': cases}))
+    monkeypatch.setattr(ai_job.requests, 'post', lambda url, json, **kw: sent.append(json) or Resp({'ok': 1}))
+    monkeypatch.setattr(ai_job, 'save_prediction_to_db', lambda *a: saved.append(a[1:3]))
+    monkeypatch.setattr(ai_job.time, 'sleep', lambda s: None)
+    ai_job.run_daily_predict()
+    assert sorted(saved) == [('24', 'ALL'), ('24', 'X'), ('24', 'Y')]
+    assert sorted(len(p['cases']) for p in sent) == [1, 1, 2]  # w9 không thuộc tỉnh; ALL = X + Y

@@ -22,3 +22,4 @@ prophet==1.5.0
 tqdm==4.70.1     # thanh tiến độ; đã có sẵn qua optuna, pin vì code import trực tiếp
 # Production (src/forecast_v2/api.py; image dùng requirements-serve.txt, thêm gunicorn)
 flask==3.1.2
+requests==2.34.2     # job AI (ai_job.py); đã có sẵn qua thư viện khác, pin vì code import trực tiếp

@@ -41,8 +41,9 @@ def cutoff_day(daily, min_share):
 
 
 def forecast(model_dir, snap, since=None, min_share=0.85):
-    """Dự báo horizon ngày sau gốc cho mọi CSYT trong static.csv. Chỉ tiêu model không dự báo (15/20 chỉ tiêu, hoặc
-    chỉ tiêu quá nhỏ ở CSYT đó) = dự báo tong × tỉ lệ chỉ tiêu/tong của 28 ngày tới gốc.
+    """Dự báo horizon ngày sau gốc cho mọi CSYT có lượt khám trong 28 ngày tới gốc: CSYT trong static.csv bằng LightGBM,
+    CSYT còn lại bằng mean4 (thay job dự báo mọi CSYT của prophet-api cũ). Chỉ tiêu model không dự báo (15/20 chỉ tiêu,
+    hoặc chỉ tiêu quá nhỏ ở CSYT đó) = dự báo tong × tỉ lệ chỉ tiêu/tong của 28 ngày tới gốc.
     since: chỉ đọc dữ liệu từ ngày này (production: 2 năm, đủ cho mask và feature 365 ngày; RAM ~6 → ~2 GB).
 
     shortcut: tỉ lệ cố định 28 ngày, không theo thứ hay mùa; đủ cho chỉ tiêu nhỏ, đổi sang model riêng nếu frontend cần.
@@ -65,22 +66,68 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     q = ['q10', 'q50', 'q90']
 
     recent, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=27)))
-    recent = recent[(recent.ds <= cutoff) & recent.csyt_id.isin(fc.csyt_id)]
+    recent = recent[recent.ds <= cutoff]
+    # Còn lượt khám mà model không dự báo: ~440 CSYT nhỏ (11% lượt, 30/10–26/11/2026) và CSYT của model bị fold bỏ
+    small = recent[~recent.csyt_id.isin(fc.csyt_id) & recent.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
+    recent = recent[recent.csyt_id.isin(fc.csyt_id)]
     s = recent.groupby('csyt_id')[PREDICT_FIELDS].sum()
     ratio = s.div(s.tong, axis=0).where(s.tong > 0).fillna(0).rename_axis(columns='field')
     ratio = ratio.stack(future_stack=True).rename('k')
     ratio = ratio.reset_index().merge(fc[['csyt_id', 'field']].drop_duplicates(), how='left', indicator=True)
     extra = ratio[ratio._merge == 'left_only'].drop(columns='_merge').merge(fc.loc[fc.field == 'tong', ['csyt_id', 'ds', *q]])
     extra[q] = extra[q].mul(extra.pop('k'), axis=0)
-    out = pd.concat([fc[['csyt_id', 'field', 'ds', *q]], extra], ignore_index=True)
-    out['ma_tinh'] = out.csyt_id.map(static.ma_tinh)
+    out = pd.concat([fc[['csyt_id', 'field', 'ds', *q]], extra, mean4(small, cutoff, cfg['features']['horizon'])],
+                    ignore_index=True)
+    out['ma_tinh'] = out.csyt_id.map(pd.concat([static.ma_tinh, small.groupby('csyt_id').ma_tinh.first()]))
     out = out[['ma_tinh', 'csyt_id', 'field', 'ds', *q]].sort_values(['csyt_id', 'field', 'ds'], ignore_index=True)
     missing = set(static.index) - set(out.csyt_id)
-    if missing:  # vd. CSYT ngừng gửi số: fold bỏ chuỗi không còn ngày dùng được
-        logging.warning(f'{len(missing)} CSYT không dự báo được (không có số gần đây): {sorted(missing)[:20]}')
+    if missing:  # CSYT ngừng gửi số: fold bỏ chuỗi, 28 ngày cuối cũng không có lượt khám
+        logging.info(f'{len(missing)} CSYT của model không có lượt khám trong 28 ngày tới gốc: {sorted(missing)[:20]}')
     # rows: số ngày có số tới gốc (train_info.rows của API cũ); model: manifest của model đang chạy
     out.attrs.update(cutoff=cutoff, rows=daily[daily.ds <= cutoff].groupby('csyt_id').size().to_dict(), model=man)
     return out
+
+
+def mean4(recent, cutoff, horizon):
+    """Dự báo CSYT ngoài model: q50 = trung bình 4 ngày cùng thứ trong 28 ngày tới gốc (ngày không có dòng = 0), q10/q90 =
+    min/max của 4 ngày đó. recent: dòng (csyt_id, ds, 20 chỉ tiêu) của 28 ngày đó.
+    shortcut: không tính lễ, Tết; đủ cho CSYT nhỏ, đổi sang model nếu nhóm này cần chính xác hơn."""
+    days = pd.date_range(cutoff - pd.Timedelta(days=27), cutoff, name='ds')
+    grid = pd.MultiIndex.from_product([recent.csyt_id.unique(), days], names=['csyt_id', 'ds'])
+    y = (recent.set_index(['csyt_id', 'ds'])[PREDICT_FIELDS].reindex(grid, fill_value=0).rename_axis(columns='field')
+         .stack(future_stack=True).rename('y').reset_index())
+    g = y.groupby(['csyt_id', 'field', y.ds.dt.dayofweek.rename('dow')]).y
+    q = pd.concat({'q10': g.min(), 'q50': g.mean(), 'q90': g.max()}, axis=1).reset_index()
+    fut = pd.DataFrame({'ds': pd.date_range(cutoff + pd.Timedelta(days=1), periods=horizon)})
+    return q.merge(fut.assign(dow=fut.ds.dt.dayofweek), on='dow').drop(columns='dow')
+
+
+def province(fc):
+    """Dự báo cấp tỉnh = tổng dự báo các CSYT trong tỉnh: chuỗi cấp tỉnh của code cũ (SQL data_view DTV_DASH_NGAY_* trong
+    DB UserManagement) là tổng theo CSYT của cùng bảng hoc.dtm_hoc_kcb_theo_ngay.
+    shortcut: q10/q90 tỉnh = tổng q10/q90 các CSYT (coi sai số các CSYT cùng chiều) nên khoảng rộng hơn thực tế; hiệu
+    chỉnh bằng backtest cấp tỉnh nếu cần."""
+    return fc.groupby(['ma_tinh', 'field', 'ds'])[['q10', 'q50', 'q90']].sum().reset_index()
+
+
+def a91(snap, province_of, months=12):
+    """Số ca A90/A91 (sốt xuất huyết) theo tỉnh và tháng, thay predict_a91.py + ETS của code cũ (SQL cũ lấy tháng
+    2023–2024 nhưng lọc số năm 2025 nên luôn ra 0). Dự báo tháng m = trung bình cùng tháng của 3 năm trước, từ tháng của
+    snapshot (chưa đủ số nên không dùng làm lịch sử) tới months − 1 tháng sau. Tỉnh = tỉnh hiện tại của CSYT
+    (province_of: csyt_id → ma_tinh); CSYT không còn trong province_of giữ mã tỉnh của dòng.
+    shortcut: trung bình mùa, không xu hướng; đổi sang model nếu cần dự báo dịch sát hơn."""
+    if not (snap / 'a91.parquet').exists():  # snapshot trích trước 03/12/2026
+        return pd.DataFrame({'ma_tinh': [], 'ds': pd.to_datetime([]), 'yhat': []})
+    a = pd.read_parquet(snap / 'a91.parquet')
+    a['ma_tinh'] = a.csyt_id.map(province_of).fillna(a.ma_tinh)
+    a['n'] = a.ym // 100 * 12 + a.ym % 100 - 1  # số tháng tính từ năm 0: tháng trước = n − 1
+    day = pd.Timestamp(snap.name)
+    cur = day.year * 12 + day.month - 1
+    w = (a.pivot_table(index='ma_tinh', columns='n', values='so_luong', aggfunc='sum')
+         .reindex(index=sorted(set(province_of) | set(a.ma_tinh)), columns=range(cur - 36, cur)).fillna(0))
+    out = pd.DataFrame({pd.Timestamp(year=n // 12, month=n % 12 + 1, day=1): w[[n - 12, n - 24, n - 36]].mean(axis=1)
+                        for n in range(cur, cur + months)})
+    return out.rename_axis(index='ma_tinh', columns='ds').stack().rename('yhat').round(2).reset_index()
 
 
 def wide(fc):
@@ -100,16 +147,21 @@ def write_db(fc):
         return 0
     w = wide(fc)
     rows = list(w.astype(object).itertuples(index=False, name=None))  # object: int/float Python, psycopg2 không nhận numpy.int64
-    extract.load_env()
-    with closing(psycopg2.connect(host=os.environ['DB_HOST'], port=int(os.environ['DB_PORT']),
-                                  dbname=os.environ['DB_NAME'], user=os.environ['DB_USER'],
-                                  password=os.environ['DB_PASSWORD'])) as conn, conn, conn.cursor() as cur:
+    with closing(connect_rw()) as conn, conn, conn.cursor() as cur:
         # Bảng không có khóa duy nhất (ma_tinh, csyt_id, time_id): hai lần ghi chồng nhau (API, CronJob, nhiều pod) để
         # lại dòng trùng. Khóa theo tên này bắt chúng ghi lần lượt, tự nhả khi commit/rollback.
         cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (TABLE,))
+        # ~3.200 CSYT × 30 ngày ≈ 100 nghìn dòng: 1.000 dòng một câu lệnh
         execute_values(cur, f'DELETE FROM {TABLE} t USING (VALUES %s) AS v(ma_tinh, csyt_id, time_id) '
                             'WHERE t.ma_tinh = v.ma_tinh AND t.csyt_id = v.csyt_id AND t.time_id = v.time_id',
-                       [r[:3] for r in rows])
-        execute_values(cur, f'INSERT INTO {TABLE} ({", ".join(w.columns)}) VALUES %s', rows)
+                       [r[:3] for r in rows], page_size=1000)
+        execute_values(cur, f'INSERT INTO {TABLE} ({", ".join(w.columns)}) VALUES %s', rows, page_size=1000)
     logging.info(f'Đã ghi {len(rows):,} dòng vào {TABLE}')
     return len(rows)
+
+
+def connect_rw():
+    """Kết nối ghi (không READ ONLY như extract.connect): chỉ cho write_db và ai_job, cả hai chỉ ghi khi WRITE_DB=1."""
+    extract.load_env()
+    return psycopg2.connect(host=os.environ['DB_HOST'], port=int(os.environ['DB_PORT']), dbname=os.environ['DB_NAME'],
+                            user=os.environ['DB_USER'], password=os.environ['DB_PASSWORD'])

@@ -231,27 +231,41 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 
 ### Gồm những gì
 
-Một image `forecast-v2` (`Dockerfile`) chứa code `src/`, lịch `calendar/` và model `model/`. Image không có torch, prophet, xarray. Image chạy hai workload trong namespace `dms-pm1-v20`, cùng chỗ với `prophet-api` cũ:
+Một image (`Dockerfile`) chứa code `src/`, lịch `calendar/` và model `model/`; không có torch, prophet, xarray. Trên nhánh GitLab `forecast_v2`, service này **thay hẳn** `prophet-api` cũ: `Dockerfile` ở gốc nhánh build image này, nên Jenkins (`docker build .` ở gốc repo, rồi `kubectl set image deployment/python-ai-predict`) đưa nó vào đúng deployment cũ, giữ cổng NodePort 30078.
 
-| Workload | File | Làm gì |
-|---|---|---|
-| API (Deployment + Service NodePort, cổng 5000) | `k8s/api.yaml` | các endpoint theo CSYT, giữ nguyên request/response JSON của `prophet-api` |
-| CronJob 03:00 hằng ngày | `k8s/cronjob.yaml` | `predict`: đọc DB 2 năm gần nhất (chỉ đọc), dự báo 30 ngày cho mọi CSYT của model, ghi DB chỉ khi `WRITE_DB=1`. Đang tạm dừng (`suspend: true`) tới khi bật ghi DB |
+| Việc | Cách làm |
+|---|---|
+| Dự báo theo CSYT (30 ngày, 20 chỉ tiêu) | LightGBM cho các CSYT trong `model/static.csv` (2.791); CSYT khác còn lượt khám trong 28 ngày tới gốc (khoảng 440 CSYT nhỏ, 11% lượt) dùng mean4 = trung bình 4 ngày cùng thứ |
+| Cấp tỉnh (`data_code` `DTV_DASH_NGAY_*`) | tổng dự báo các CSYT trong tỉnh: SQL dashboard cấp tỉnh của code cũ cũng là tổng theo CSYT của cùng bảng |
+| A91 (sốt xuất huyết, theo tháng) | trung bình cùng tháng của 3 năm trước. Code cũ luôn ra 0 vì SQL lấy tháng 2023–2024 nhưng lọc số năm 2025 |
+| Job AI 01:00 hằng ngày | chép từ `daily_ai_predict_job.py`: gửi ca bệnh mỗi tỉnh sang server AI dự báo dịch, lưu `hoc.ai_prediction_logs` |
+| Ghi bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` | mỗi ngày sau khi làm mới dự báo (thay job 2 ngày/lần của code cũ), chỉ khi `WRITE_DB=1` |
 
-`prophet-api` cũ vẫn chạy cho các phần chưa chuyển: dự báo cấp tỉnh theo `data_code`, `/train`, A91 và job dự báo theo xã.
-
-- **Model:** LightGBM train trên tập chặt, dự báo mọi CSYT còn hoạt động có ít nhất một chỉ tiêu đủ lớn. Danh sách CSYT nằm trong `model/static.csv`. CSYT mới lên hệ thống sau lần train cuối phải chờ lần train sau mới có dự báo.
-- **Chỉ tiêu:** model dự báo trực tiếp 5 chỉ tiêu (`tong`, `luot_kham`, `ngoai_tru`, `noi_tru`, `cap_cuu`). 15 chỉ tiêu còn lại của bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` (BHYT, vào/ra viện, tai nạn…) bằng dự báo `tong` nhân tỉ lệ chỉ tiêu/`tong` của 28 ngày gần nhất.
+- **Model:** LightGBM train trên tập chặt, dự báo mọi CSYT còn hoạt động có ít nhất một chỉ tiêu đủ lớn. CSYT mới lên hệ thống sau lần train cuối dùng mean4 tới lần train sau.
+- **Chỉ tiêu:** model dự báo trực tiếp 5 chỉ tiêu (`tong`, `luot_kham`, `ngoai_tru`, `noi_tru`, `cap_cuu`). 15 chỉ tiêu còn lại (BHYT, vào/ra viện, tai nạn…) bằng dự báo `tong` nhân tỉ lệ chỉ tiêu/`tong` của 28 ngày gần nhất.
 - **Ngày bắt đầu dự báo:** sau ngày cuối có dữ liệu đã nạp đủ. DB trễ khoảng 2 ngày, nên các ngày còn đang nạp (dưới 85% số CSYT đã báo cáo) không được dùng làm gốc dự báo. Khi DB nạp thiếu kéo dài (như 28/09–16/10/2026), gốc đứng yên và log có cảnh báo `Gốc dự báo … cũ hơn 7 ngày`; xem `last_data_date` trong response.
 - **Lỗi khi làm mới dự báo:** API vẫn trả bản dự báo cũ và 30 phút sau mới đọc DB lại.
 
 ### API: giống và khác code cũ
 
-Các endpoint `GET /health`, `GET /provinces`, `POST /predict/ma_csyt`, `/predict/datamart_csyt`, `/predict/datamart_csyt_all`, `/predict/daterange` (khi có `ma_csyt`) giữ nguyên request, các key của response và kiểu báo lỗi (HTTP 200 kèm `error`). Khác:
-- Dự báo tính sẵn một lần mỗi ngày cho mọi CSYT, không train theo từng request. Sau khi pod khởi động, vài phút đầu API trả lỗi `Đang chuẩn bị dự báo`.
-- `periods` tối đa 30. `/predict/daterange` chỉ trả được ngày nằm trong 30 ngày đang dự báo.
-- `ma_tinh` phải là mã tỉnh hiện tại của CSYT, tức mã sau sáp nhập 07/2025.
-- Các endpoint ghi DB (`datamart_csyt`, `datamart_csyt_all`) trả `inserted: 0` khi `WRITE_DB` tắt.
+Mọi endpoint của `prophet-api` cũ giữ nguyên request, các key của response và kiểu báo lỗi (HTTP 200 kèm `error`): `GET /health`, `/provinces`; `POST /predict`, `/predict/daterange`, `/predict/datamart`, `/predict/ma_csyt`, `/predict/datamart_csyt`, `/predict/datamart_csyt_all`, `/predict/ai-job/trigger`, `/api/predict/result`, `/hoc-user/api/prediction-logs`, `/train`, `/train/all`. Khác:
+- Dự báo tính sẵn một lần mỗi ngày, không train theo từng request. Sau khi pod khởi động, vài phút đầu API trả lỗi `Đang chuẩn bị dự báo`.
+- `periods` tối đa 30 ngày (A91: 12 tháng từ tháng này). `/predict/daterange` chỉ trả được ngày nằm trong cửa sổ đang dự báo.
+- `ma_tinh`, `province` là mã tỉnh hiện tại, tức mã sau sáp nhập 07/2025.
+- Khoảng tin cậy cấp tỉnh là tổng `q10`/`q90` của các CSYT nên rộng hơn thực tế.
+- `/predict/datamart` không ghi gì (luôn `dry_run`): code cũ ghi dòng dự báo vào chính bảng số thật `hoc.dtm_hoc_kcb_theo_ngay`.
+- `/train`, `/train/all` trả `status: skipped`: model train trên máy dev (mục 4) rồi đóng vào image.
+- `WRITE_DB` tắt: endpoint ghi DB trả `inserted: 0` và job AI không chạy.
+
+### Biến môi trường
+
+| Biến | Ý nghĩa |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | DB, cùng tên với code cũ. Không có giá trị mặc định |
+| `WRITE_DB` | `1` mới ghi bảng dự báo CSYT và chạy job AI; mặc định `0` |
+| `HOC_API_URL`, `PREDICT_API_URL` | job AI: API lấy ca bệnh và server AI. Image build từ gốc nhánh GitLab đặt sẵn như code cũ |
+| `PREDICT_TOKEN` | token của server AI (bí mật): đặt trong env hoặc secret của deployment |
+| `MODEL_DIR`, `SERVE_DATA_DIR` | thư mục model (image: `/app/model`) và nơi API để snapshot tạm |
 
 ### Code nằm ở đâu
 
@@ -259,7 +273,7 @@ Các endpoint `GET /health`, `GET /provinces`, `POST /predict/ma_csyt`, `/predic
 |---|---|---|
 | repo này (thư mục `forecast_v2/`; remote `origin` = GitHub public, lưu trữ cá nhân) | `master` | chỉ code; `model/` bị `.gitignore` |
 | repo này | `forecast_v2` | `master` + thư mục `model/`; không push lên GitHub |
-| GitLab `python_ai_predict` (bản clone trên máy: `D:\VNPT\python_ai_predict`) | `forecast_v2` | tách từ `develop`: code `prophet-api` cũ ở gốc + thư mục con `forecast_v2/` (đưa vào bằng `git subtree`, giữ lịch sử commit). `develop` giữ nguyên |
+| GitLab `python_ai_predict` (bản clone trên máy: `D:\VNPT\python_ai_predict`) | `forecast_v2` | tách từ `develop`: thư mục con `forecast_v2/` (đưa vào bằng `git subtree`, giữ lịch sử commit); ở gốc chỉ còn `Dockerfile` build `forecast_v2/` và `k8s_service.yaml`, code `prophet-api` cũ đã bỏ khỏi nhánh này (`develop`, `staging` vẫn giữ) |
 
 Hook `.git/hooks/pre-push` của repo này chặn mọi lần push có `model/` hoặc `data/` lên GitHub. Hook chỉ nằm trên máy, không nằm trong repo: clone ở máy khác thì phải chép hook sang.
 
@@ -282,15 +296,13 @@ git checkout forecast_v2
 git pull
 git subtree pull --prefix=forecast_v2 D:/VNPT/python_ai_predict-develop/forecast_v2 forecast_v2 -m "forecast_v2: model <giờ>"
 git push origin forecast_v2
-# 4. Build image từ thư mục con (cần Docker Desktop đang chạy) rồi push lên registry của cụm k8s
-docker build -t <REGISTRY>/forecast-v2:<giờ> forecast_v2
-docker push <REGISTRY>/forecast-v2:<giờ>
-# 5. Sửa image: REGISTRY/forecast-v2:TAG trong forecast_v2/k8s/api.yaml và forecast_v2/k8s/cronjob.yaml, rồi apply
-kubectl -n dms-pm1-v20 create secret generic forecast-v2-db --from-env-file=<file .env>   # chỉ lần đầu
-kubectl apply -f forecast_v2/k8s/
+# 4. Deploy: merge nhánh forecast_v2 vào staging (merge request trên GitLab). Jenkins build Dockerfile ở gốc
+#    và thay image của deployment python-ai-predict.
 ```
 
-Thử image trên máy trước khi push:
+`k8s/api.yaml` chỉ dùng khi muốn chạy thành một deployment riêng thay vì thay image của `python-ai-predict`.
+
+Thử image trên máy trước khi push (trong thư mục này hoặc ở gốc bản clone GitLab):
 
 ```powershell
 docker build -t forecast-v2:test .
@@ -299,6 +311,31 @@ docker run --rm --env-file .env -p 5000:5000 forecast-v2:test
 curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: application/json" -d '{\"ma_tinh\": \"01\", \"ma_csyt\": \"01009\", \"periods\": 7}'
 ```
 
+### Trước khi merge vào staging
+
+Jenkins chỉ thay image, không đổi cấu hình của deployment `python-ai-predict`, nên người quản lý cụm cần kiểm tra (`kubectl -n dms-pm1-v20 get deploy python-ai-predict -o yaml`):
+1. Có đủ biến `DB_*`. Code cũ có giá trị mặc định trong `read_pg.py`, code mới thì không.
+2. Có `PREDICT_TOKEN` (job AI), cách đặt ở mục Bật ghi DB.
+3. Bộ nhớ: request 4Gi, limit 6Gi. Dự báo mỗi ngày đỉnh khoảng 4,2 GB; limit của Prophet cũ có thể thấp hơn.
+4. Image để `WRITE_DB=0`. Khi đã được duyệt ghi DB thì bật bằng env của deployment (mục Bật ghi DB), không sửa `Dockerfile`. Chưa bật thì sau khi thay service, bảng dự báo CSYT và log job AI ngừng cập nhật.
+
 ### Bật ghi DB
 
-`WRITE_DB` mặc định là `"0"` trong image và trong cả hai manifest. Khi bật `"1"`, service ghi bảng `hoc.dtm_hoc_kcb_theo_ngay_predict` giống code cũ: xóa rồi chèn theo `(ma_tinh, csyt_id, time_id)`. Chỉ bật khi đã so sánh xong với service cũ và được duyệt. Trước khi bật phải tắt job ghi dự báo theo CSYT của `prophet-api` (chạy mỗi 2 ngày lúc 00:00), nếu không hai service sẽ ghi đè lên nhau. Khi bật, đổi `WRITE_DB` thành `"1"` trong cả hai manifest và bỏ dòng `suspend: true` trong `k8s/cronjob.yaml`. Các lần ghi của forecast_v2 (API, CronJob) tự xếp hàng bằng khóa `pg_advisory_xact_lock` nên không tạo dòng trùng; khóa này không áp dụng cho `prophet-api` cũ.
+`WRITE_DB` trong image luôn là `"0"`. Bật bằng env của deployment, không sửa `Dockerfile`:
+
+```powershell
+# Token của server AI (lần đầu): để trong secret, không viết vào manifest hay code
+kubectl -n dms-pm1-v20 create secret generic python-ai-predict-ai --from-literal=PREDICT_TOKEN=<token>
+kubectl -n dms-pm1-v20 set env deployment/python-ai-predict --from=secret/python-ai-predict-ai
+# Bật ghi DB; tắt lại: WRITE_DB=0
+kubectl -n dms-pm1-v20 set env deployment/python-ai-predict WRITE_DB=1
+```
+
+Mỗi lệnh `set env` khởi động lại pod: vài phút đầu API trả `Đang chuẩn bị dự báo`. Env của deployment giữ nguyên qua các lần Jenkins thay image.
+
+Khi bật `"1"`:
+- mỗi ngày, sau khi làm mới dự báo, service xóa rồi chèn 30 ngày dự báo của mọi CSYT vào `hoc.dtm_hoc_kcb_theo_ngay_predict` theo `(ma_tinh, csyt_id, time_id)`, giống code cũ;
+- `/predict/datamart_csyt`, `/predict/datamart_csyt_all` ghi như code cũ;
+- job AI 01:00 chạy và upsert `hoc.ai_prediction_logs`.
+
+Các lần ghi bảng dự báo tự xếp hàng bằng khóa `pg_advisory_xact_lock` nên không tạo dòng trùng. Nếu `prophet-api` cũ vẫn chạy ở deployment khác thì phải tắt job ghi của nó trước, vì khóa này không áp dụng cho code cũ.

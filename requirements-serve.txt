@@ -9,3 +9,4 @@ lightgbm==4.7.0
 tqdm==4.70.1
 flask==3.1.2
 gunicorn==23.0.0
+requests==2.34.2     # job AI (ai_job.py)
