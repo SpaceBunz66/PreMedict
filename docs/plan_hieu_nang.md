@@ -8,6 +8,8 @@ Kế hoạch này tách riêng khỏi phần model: không đổi model, feature
 
 > **Đính chính 07/12/2026:** 24 phút đọc DB (và 26 phút khởi động pod) đo từ máy dev qua VPN, phần lớn là **tải dữ liệu qua VPN**, không phải DB chậm. Chính DB chỉ cần 14 s cho năm 2024 và 32 s cho năm 2025 (mục 2.5). Những chỗ bên dưới ghi 24 hoặc 26 phút là số của máy dev; số trên pod phải đo lại bằng log `[perf]` trước khi làm P1.2 và P3.1.
 
+> **Đính chính 07/12/2026 (2):** 87 ms mỗi request theo CSYT đo với `attrs['rows']` rỗng. Với dict cỡ thật (10.362 mục) là **426 ms**, vì pandas chép sâu `attrs` ở mỗi phép cắt bảng. Đã sửa cùng P1.1: còn 7,7 ms (mục 7).
+
 **Không nên viết lại service bằng Rust.** Số đo P0 (mục 2) cho thấy chỗ chậm không nằm ở ngôn ngữ:
 
 | Chỗ chậm | Thời gian thực sự nằm ở | Rust có giúp không |
@@ -165,6 +167,7 @@ Tái hiện phần việc của service cũ (`../test.py`) bằng dữ liệu sn
 | 5b. Dự báo 1 CSYT, đủ chỉ tiêu (`/predict/ma_csyt`) | 87 ms | 2,5 s |
 | 5c. Đọc bảng `_predict` (1 CSYT / cả tỉnh), từ máy dev | 18 / 29 ms | như nhau |
 
+- **Cập nhật 07/12/2026: DB đã có index `time_id` ở mọi partition** và truy vấn đã dùng: tỉnh 40 còn 39 ms (câu rút gọn, đo trên DB). Đoạn dưới là hiện trạng trước đó.
 - **5a chậm vì thiếu index.** SQL lọc theo `ma_tinh` và `time_id`, còn index là `(csyt_id, time_id, ma_huyen, ma_xa)`. Mỗi câu quét cả partition của tỉnh (tỉnh 40: 275 MB, 1,7 triệu dòng để lấy 16 nghìn dòng) bằng 5 tiến trình, mất 80–90 ms trên DB. Chưa thử nhiều người cùng mở. Hướng sửa cần hỏi DBA: thêm index bắt đầu bằng `time_id`; chưa thử.
 - **Bảng `_predict` không thấy câu SQL `data_view`, view hay hàm nào trong DB đọc.** Dự báo từ 01/12/2026 chỉ có ở tỉnh 01 (902 CSYT) và 04 (231 CSYT). Người dùng xác nhận 07/12/2026: màn hình lấy dự báo từ bảng này. Cả bảng mới có 11 tỉnh, phần lớn đã cũ (tỉnh 40 tới 25/07/2026, tỉnh 33 tới 14/11/2026).
 - Cách đo:
@@ -200,7 +203,7 @@ Mỗi việc là một commit hoặc MR riêng, có số đo trước và sau (m
 
 ### P1. Đường request (lợi nhiều nhất, rủi ro thấp)
 
-1. **Đánh chỉ mục dự báo.**
+1. **Đánh chỉ mục dự báo.** Đã làm 07/12/2026, đơn giản hơn dự kiến: dự báo vốn sắp theo `csyt_id` nên `api._series` tìm nhị phân, không cần dict; `attrs` tách khỏi bảng dự báo. Phần dưới là đề xuất ban đầu.
    - Sau mỗi lần làm mới, tạo sẵn `dict csyt_id → bảng dự báo của CSYT đó`, và `dict ma_tinh → bảng tỉnh`. `_series`, `_province_daily` và `predict_datamart_csyt_all` chỉ còn tra dict.
    - Bỏ được 81 ms (77%) của mỗi request, nên số request xử lý được mỗi giây tăng tương ứng.
    - Nếu cần thêm: tạo sẵn bảng 20 cột (`production.wide`) cho mỗi CSYT, bỏ thêm 16 ms.
@@ -286,3 +289,5 @@ kubectl -n dms-pm1-v20 logs deploy/<tên deployment> --since=24h | Select-String
 | 07/12/2026 | Đo toàn luồng, so với service cũ (mục 2.8) | — | mới khoảng 3,7 phút, cũ khoảng 5,2 giờ (không tính mạng máy dev) |
 | 07/12/2026 | P3: tính trượt theo nhóm một lần gọi (snapshot 03/12, không tính DB) | 95 s | 58 s |
 | 07/12/2026 | `write_db` dùng COPY, 98.520 dòng, bảng tạm trên DB dev/test: thời gian giữ kết nối | 24–27 s | 3,8 s (giữ khóa 0,8 s) |
+| 07/12/2026 | P1.1: tìm nhị phân theo `csyt_id`, tách `attrs` khỏi bảng dự báo; `/predict/ma_csyt`, 60 CSYT, `rows` cỡ thật, response giống hệt | 426 ms | 7,7 ms |
+| 07/12/2026 | Như trên, qua HTTP, 16 request cùng lúc (trước: đo với `rows` rỗng) | 9,7 request/giây, p95 2.209 ms | 76 request/giây, p95 279 ms |

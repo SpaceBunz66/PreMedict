@@ -32,7 +32,8 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 MODEL_DIR = Path(os.environ.get('MODEL_DIR', 'model'))
 # Snapshot riêng của API (không phải data/): mỗi lần làm mới xóa snapshot cũ trong thư mục này
 DATA = Path(os.environ.get('SERVE_DATA_DIR', Path(tempfile.gettempdir()) / 'forecast_v2_serve'))
-# Lỗi thì 30 phút sau mới thử lại: mỗi lần làm mới đọc 2 năm DB prod (~3 phút) mà probe /health gọi 30 giây/lần
+# Lỗi thì 30 phút sau mới thử lại: mỗi lần làm mới đọc 2 năm DB prod (~3 phút) mà probe /health gọi 30 giây/lần.
+# Chỉ lỗi bước ghi DB thì lần sau chỉ ghi lại, không đọc DB và tính lại.
 RETRY_SECONDS = 1800
 # Cột (data_code, column) của API cấp tỉnh cũ theo chỉ tiêu: SQL data_view DTV_DASH_NGAY_* (DB UserManagement) lấy tổng
 # theo tỉnh của từng chỉ tiêu trong hoc.dtm_hoc_kcb_theo_ngay, riêng ko_the = tong − bhyt.
@@ -64,29 +65,36 @@ def _log_time(resp):
                      f'{(time.perf_counter() - g.t0) * 1000:.1f} ms {resp.content_length or 0} B')
     return resp
 
-_state = {'day': None, 'fc': None, 'pv': None, 'a91': None, 'error': None}
+# attrs: cutoff, rows, model của fc; unwritten: có dự báo mới chưa ghi xong DB; written: lần ghi DB thành công gần nhất
+_state = {'day': None, 'fc': None, 'attrs': None, 'pv': None, 'a91': None, 'error': None, 'unwritten': False, 'written': None}
 _lock = threading.Lock()
 _busy = threading.Event()
 
 
 def _refresh():
+    """Đọc DB và tính dự báo hôm nay (đã có thì bỏ qua: lần trước chỉ lỗi bước ghi), rồi ghi DB."""
     try:
-        t0 = time.perf_counter()
-        snap = extract.run(str(DATA / date.today().isoformat()), since=date.today().year - 2)
-        t1 = time.perf_counter()
-        fc = production.forecast(MODEL_DIR, snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
-        province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
-        _state.update(day=date.today(), fc=fc, pv=production.province(fc), a91=production.a91(snap, province_of),
-                      error=None)
-        t2 = time.perf_counter()
-        for old in DATA.iterdir():
-            if old != snap:
-                shutil.rmtree(old, ignore_errors=True)
-        # [perf]: số đo của docs/plan_hieu_nang.md (grep "[perf]" trong log pod)
-        logging.info(f'Dự báo mới: gốc {fc.attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT. [perf] đọc DB '
-                     f'{t1 - t0:.0f} s, dự báo {t2 - t1:.0f} s, RAM đỉnh {peak_rss_gb():.2f} GB')
+        if _state['day'] != date.today():
+            t0 = time.perf_counter()
+            snap = extract.run(str(DATA / date.today().isoformat()), since=date.today().year - 2)
+            t1 = time.perf_counter()
+            fc = production.forecast(MODEL_DIR, snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
+            # pandas chép sâu attrs ở mỗi phép cắt bảng; rows có ~10 nghìn mục nên mỗi request CSYT tốn thêm ~340 ms
+            attrs, fc.attrs = fc.attrs, {}
+            province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
+            _state.update(day=date.today(), fc=fc, attrs=attrs, pv=production.province(fc),
+                          a91=production.a91(snap, province_of), error=None, unwritten=True)
+            t2 = time.perf_counter()
+            for old in DATA.iterdir():
+                if old != snap:
+                    shutil.rmtree(old, ignore_errors=True)
+            # [perf]: số đo của docs/plan_hieu_nang.md (grep "[perf]" trong log pod)
+            logging.info(f'Dự báo mới: gốc {attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT. [perf] đọc DB '
+                         f'{t1 - t0:.0f} s, dự báo {t2 - t1:.0f} s, RAM đỉnh {peak_rss_gb():.2f} GB')
         t3 = time.perf_counter()
-        production.write_db(fc)  # lỗi ghi: không thử lại trong ngày (đã có dự báo để trả), xem log
+        if production.write_db(_state['fc']):  # 0 khi WRITE_DB tắt
+            _state['written'] = datetime.now().isoformat(timespec='seconds')
+        _state['unwritten'] = False
         logging.info(f'[perf] ghi DB {time.perf_counter() - t3:.0f} s')
     except Exception as e:
         logging.exception('Làm mới dự báo lỗi')
@@ -96,11 +104,12 @@ def _refresh():
 
 
 def _kick():
-    """Sang ngày mới (hoặc chưa có dự báo) thì làm mới ở luồng nền, một luồng một lúc; lần trước lỗi thì chờ RETRY_SECONDS.
+    """Sang ngày mới (hoặc chưa có dự báo, chưa ghi xong DB) thì chạy _refresh ở luồng nền, một luồng một lúc; lần trước
+    lỗi thì chờ RETRY_SECONDS.
     01:00–01:59 chạy job AI một lần mỗi ngày như scheduler cũ (pod không chạy lúc đó thì ngày đó không có job)."""
     with _lock:
         now = datetime.now()
-        if (_state['day'] != now.date() and not _busy.is_set()
+        if ((_state['day'] != now.date() or _state.get('unwritten')) and not _busy.is_set()
                 and time.time() - _state.get('failed', 0) > RETRY_SECONDS):
             _busy.set()
             threading.Thread(target=_refresh, daemon=True).start()
@@ -120,13 +129,14 @@ def current():
 
 def _series(ma_tinh, csyt_id):
     st = current()
-    fc = st['fc']
-    s = fc[fc.csyt_id == csyt_id]
+    fc, attrs = st['fc'], st['attrs']
+    ids = fc.csyt_id  # production.forecast sắp theo csyt_id: tìm nhị phân thay vì so chuỗi 2 triệu dòng (~74 ms)
+    s = fc.iloc[ids.searchsorted(csyt_id):ids.searchsorted(csyt_id, side='right')]
     if s.empty:
         raise ValueError(f'ma_csyt={csyt_id} không có lượt khám trong 28 ngày tới gốc dự báo nên không có dự báo')
     if str(ma_tinh) != s.ma_tinh.iat[0]:
         raise ValueError(f'Không tồn tại ma_csyt={csyt_id} trong ma_tinh={ma_tinh}')
-    return s, fc.attrs
+    return s, attrs
 
 
 def _bounds(s):
@@ -204,7 +214,10 @@ def _csyt_args(data):
 @app.route('/health', methods=['GET'])
 def health():
     _kick()  # probe của k8s: chuẩn bị dự báo ngay khi pod lên, làm mới mỗi ngày và chạy job AI dù không có request
-    return jsonify({'status': 'ok', 'message': 'API is running'})
+    attrs = _state.get('attrs')
+    return jsonify({'status': 'ok', 'message': 'API is running',
+                    'forecast_cutoff': str(attrs['cutoff'].date()) if attrs else None,  # None: pod chưa có dự báo
+                    'last_write': _state.get('written')})  # None: chưa ghi DB lần nào từ khi pod lên, hoặc WRITE_DB tắt
 
 
 @app.route('/provinces', methods=['GET'])

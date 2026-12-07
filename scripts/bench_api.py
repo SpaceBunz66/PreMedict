@@ -35,8 +35,8 @@ def load_state(path):
     """Nạp dự báo từ file vào api._state như sau một lần làm mới; day = hôm nay nên API không đọc DB, không chạy job AI."""
     from forecast_v2 import api, production
     fc = pd.read_csv(path, dtype={'ma_tinh': str, 'csyt_id': str}, parse_dates=['ds'])
-    fc.attrs.update(cutoff=fc.ds.min() - pd.Timedelta(days=1), rows={}, model={})
-    api._state.update(day=date.today(), fc=fc, pv=production.province(fc), ai_day=date.today(),
+    attrs = {'cutoff': fc.ds.min() - pd.Timedelta(days=1), 'rows': {}, 'model': {}}
+    api._state.update(day=date.today(), fc=fc, attrs=attrs, pv=production.province(fc), ai_day=date.today(),
                       a91=pd.DataFrame({'ma_tinh': pd.Series(dtype=str), 'ds': pd.to_datetime([]), 'yhat': []}))
     return api, fc
 

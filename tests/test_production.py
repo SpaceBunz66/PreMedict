@@ -125,12 +125,37 @@ def test_refresh_failure_waits_before_retry(monkeypatch):
     api._busy.clear()
 
 
+def test_write_failure_retries_only_write(client, monkeypatch):
+    from forecast_v2 import api
+    monkeypatch.setattr(api.extract, 'run', lambda *a, **kw: pytest.fail('đọc DB lại khi chỉ lỗi bước ghi'))
+    monkeypatch.setattr(api.production, 'write_db', lambda fc: 1 / 0)
+    api._state['unwritten'] = True  # vừa có dự báo hôm nay
+    api._refresh()
+    assert api._state['unwritten'] and client.get('/health').get_json()['last_write'] is None
+    started = []
+
+    class Thread:
+        def __init__(self, target, **kw): self.start = lambda: started.append(target)
+
+    monkeypatch.setattr(api.threading, 'Thread', Thread)
+    api._kick()
+    assert not started  # vừa lỗi: chờ RETRY_SECONDS
+    api._state['failed'] -= api.RETRY_SECONDS + 1
+    api._kick()
+    assert started == [api._refresh]
+    monkeypatch.setattr(api.production, 'write_db', len)
+    api._refresh()
+    assert client.get('/health').get_json()['last_write'].startswith(str(date.today()))
+    assert len(started) == 1  # ghi xong: /health không chạy lại nữa
+
+
 @pytest.fixture
 def client(run, monkeypatch):
     from forecast_v2 import api
     fc, *_, snap = run
     province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
-    monkeypatch.setattr(api, '_state', {'day': date.today(), 'fc': fc, 'pv': production.province(fc),  # không đọc DB
+    monkeypatch.setattr(api, '_state', {'day': date.today(), 'fc': fc, 'attrs': fc.attrs,  # không đọc DB
+                                        'pv': production.province(fc),
                                         'a91': production.a91(snap, province_of), 'error': None, 'ai_day': date.today()})
     monkeypatch.delenv('WRITE_DB', raising=False)
     return api.app.test_client()
@@ -155,11 +180,12 @@ def test_api_keeps_old_contract(client, run):
     assert len(r['forecasts']) == 1 and set(r['forecasts'][0]) == {'ds', 'yhat', 'yhat_lower', 'yhat_upper'}
 
 
-def test_api_errors_like_old(client):
+def test_api_errors_like_old(client, run):
     for body in ({'ma_tinh': '24'}, {'ma_tinh': '24', 'ma_csyt': 'zz'}, {'ma_tinh': '01', 'ma_csyt': 'a'}):
         r = client.post('/predict/ma_csyt', json=body)
         assert r.status_code == 200 and 'error' in r.get_json()
-    assert client.get('/health').get_json() == {'status': 'ok', 'message': 'API is running'}
+    assert client.get('/health').get_json() == {'status': 'ok', 'message': 'API is running', 'last_write': None,
+                                                'forecast_cutoff': str(run[0].attrs['cutoff'].date())}
 
 
 def test_small_csyt_mean4_and_province(run):
