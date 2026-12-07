@@ -73,7 +73,7 @@ def test_write_db_off_by_default(run, monkeypatch):
 
 
 def test_write_db_locks_before_delete_insert(run, monkeypatch):
-    sql = []
+    sql, rows = [], []
 
     class Fake:  # kết nối giả: ghi lại thứ tự câu lệnh, không chạm DB
         def __enter__(self): return self
@@ -81,15 +81,16 @@ def test_write_db_locks_before_delete_insert(run, monkeypatch):
         def close(self): pass
         def cursor(self): return self
         def execute(self, q, args=None): sql.append(q)
+        def copy_expert(self, q, buf): sql.append(q); rows.extend(buf.read().splitlines())
 
     monkeypatch.setenv('WRITE_DB', '1')
     for k in ('DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'):
         monkeypatch.setenv(k, '0')
     monkeypatch.setattr(production.extract, 'load_env', lambda *a: None)
     monkeypatch.setattr(production.psycopg2, 'connect', lambda **kw: Fake())
-    monkeypatch.setattr(production, 'execute_values', lambda cur, q, rows, **kw: sql.append(q))
     assert production.write_db(run[0]) == 3 * FAST['features']['horizon']
-    assert [q.split()[0] for q in sql] == ['SELECT', 'DELETE', 'INSERT'] and 'advisory' in sql[0]
+    assert [q.split()[0] for q in sql] == ['CREATE', 'COPY', 'ANALYZE', 'SELECT', 'DELETE', 'INSERT'] and 'advisory' in sql[3]
+    assert len(rows) == 3 * FAST['features']['horizon'] and all(len(r.split(',')) == 3 + len(PREDICT_FIELDS) for r in rows)
 
 
 def test_refresh_failure_waits_before_retry(monkeypatch):

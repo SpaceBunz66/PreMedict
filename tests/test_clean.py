@@ -84,3 +84,14 @@ def test_etl_holes_mask_province_gap_but_not_tet():
     m = quality.metrics(p.assign(outlier=False), days[-1], ['tong'], {'window_days': 365})
     assert m.loc['02-5', 'max_workday_gap'] == 0 and m.loc['02-5', 'workday_coverage'] == 1
     assert m.loc['02-5', 'month_median_tong'] == m.loc['01-5', 'month_median_tong']
+
+
+def test_rolling_within_matches_groupby_rolling():
+    """Nhóm xen kẽ, có NaN, nhóm ngắn hơn cửa sổ: đúng như pandas groupby().rolling() từng nhóm."""
+    rng = np.random.default_rng(0)
+    g = pd.Series(rng.choice([0, 1, 2, 3], 300, p=[.5, .3, .19, .01]))
+    x = pd.Series(rng.gamma(2, 50, 300)).mask(rng.random(300) < .2)
+    codes = x.groupby(g).ngroup().to_numpy()
+    for w, how, mp, center in [(9, 'median', 5, True), (28, 'mean', 7, False), (7, 'std', 3, False), (365, 'mean', 1, False)]:
+        want = getattr(x.groupby(g).rolling(w, min_periods=mp, center=center), how)().droplevel(0).reindex(x.index)
+        pd.testing.assert_series_equal(clean.rolling_within(x, codes, w, how, mp, center), want, rtol=1e-12, check_names=False)

@@ -1,6 +1,7 @@
 """P1: làm sạch chuỗi ngày theo CSYT (plan §P1, "Làm sạch")."""
 import numpy as np
 import pandas as pd
+from pandas.api.indexers import BaseIndexer
 
 from forecast_v2.calendar_vn import days_off, in_tet_window
 
@@ -124,9 +125,23 @@ def etl_breaks(panel, fields, drop):
     return ratio < (1 - drop) * ratio.rolling(12, min_periods=3).median().shift(1)
 
 
-def _rolling_median(x, keys, window):
-    r = x.groupby(keys).rolling(window, center=True, min_periods=window // 2 + 1).median()
-    return r.droplevel(list(range(len(keys)))).reindex(x.index)
+class _Within(BaseIndexer):
+    """Cửa sổ trượt không vượt ra ngoài nhóm; first, last: vị trí đầu và cuối (không gồm) của nhóm chứa mỗi dòng."""
+    def get_window_bounds(self, num_values=0, min_periods=None, center=None, closed=None, step=None):
+        end = np.arange(1, num_values + 1) + ((self.window_size - 1) // 2 if center else 0)
+        return np.maximum(end - self.window_size, self.first), np.minimum(end, self.last)
+
+
+def rolling_within(x, codes, window, how, min_periods, center=False):
+    """Như x.groupby(codes).rolling(window).<how>() theo thứ tự dòng của x, nhưng gọi Cython một lần cho cả bảng thay vì
+    lặp Python từng nhóm (hàng chục nghìn nhóm). codes: số thứ tự nhóm (groupby.ngroup), không có -1."""
+    order = np.argsort(codes, kind='stable')
+    n = np.bincount(codes)
+    last = np.cumsum(n)
+    w = _Within(window_size=window, first=np.repeat(last - n, n), last=np.repeat(last, n))
+    out = np.empty(len(x))
+    out[order] = getattr(pd.Series(x.to_numpy()[order]).rolling(w, min_periods=min_periods, center=center), how)()
+    return pd.Series(out, index=x.index)
 
 
 def outliers(panel, field, z):
@@ -135,8 +150,9 @@ def outliers(panel, field, z):
     Chỉ xét ngày ok, không nghỉ, ngoài Tết: số thấp vào ngày nghỉ/Tết là thật.
     """
     x = np.log1p(panel[field]).where(panel.ok & ~panel.off & ~panel.tet)
-    keys = [panel.csyt_id, panel.ds.dt.dayofweek]
-    med = _rolling_median(x, keys, 9)
+    codes = panel.groupby(['csyt_id', panel.ds.dt.dayofweek]).ngroup().to_numpy()
+    median = lambda s: rolling_within(s, codes, 9, 'median', 5, center=True)
+    med = median(x)
     dev = (x - med).abs()
-    scale = np.maximum(_rolling_median(dev, keys, 9) / 0.6745, 0.1)  # sàn 0.1 (≈10%): chuỗi phẳng có MAD = 0
+    scale = np.maximum(median(dev) / 0.6745, 0.1)  # sàn 0.1 (≈10%): chuỗi phẳng có MAD = 0
     return dev > z * scale

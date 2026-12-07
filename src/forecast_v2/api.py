@@ -22,10 +22,11 @@ from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 
 from forecast_v2 import ai_job, extract, production
 from forecast_v2.extract import PREDICT_FIELDS
+from forecast_v2.perf import peak_rss_gb
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 MODEL_DIR = Path(os.environ.get('MODEL_DIR', 'model'))
@@ -49,6 +50,20 @@ DASH = {
 DATAMART_17 = [f for f in PREDICT_FIELDS if f not in ('dung_tuyen', 'trai_tuyen')]  # cột data_mart 17 (HOC_KCB_THEO_NGAY)
 app = Flask(__name__)
 
+
+@app.before_request
+def _start_timer():
+    g.t0 = time.perf_counter()
+
+
+@app.after_request
+def _log_time(resp):
+    """[perf] thời gian xử lý trong server của mỗi request (không gồm mạng, hàng chờ gunicorn); bỏ /health (probe)."""
+    if request.path != '/health':
+        logging.info(f'[perf] {request.method} {request.path} {resp.status_code} '
+                     f'{(time.perf_counter() - g.t0) * 1000:.1f} ms {resp.content_length or 0} B')
+    return resp
+
 _state = {'day': None, 'fc': None, 'pv': None, 'a91': None, 'error': None}
 _lock = threading.Lock()
 _busy = threading.Event()
@@ -56,16 +71,23 @@ _busy = threading.Event()
 
 def _refresh():
     try:
+        t0 = time.perf_counter()
         snap = extract.run(str(DATA / date.today().isoformat()), since=date.today().year - 2)
+        t1 = time.perf_counter()
         fc = production.forecast(MODEL_DIR, snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
         province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
         _state.update(day=date.today(), fc=fc, pv=production.province(fc), a91=production.a91(snap, province_of),
                       error=None)
+        t2 = time.perf_counter()
         for old in DATA.iterdir():
             if old != snap:
                 shutil.rmtree(old, ignore_errors=True)
-        logging.info(f'Dự báo mới: gốc {fc.attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT')
+        # [perf]: số đo của docs/plan_hieu_nang.md (grep "[perf]" trong log pod)
+        logging.info(f'Dự báo mới: gốc {fc.attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT. [perf] đọc DB '
+                     f'{t1 - t0:.0f} s, dự báo {t2 - t1:.0f} s, RAM đỉnh {peak_rss_gb():.2f} GB')
+        t3 = time.perf_counter()
         production.write_db(fc)  # lỗi ghi: không thử lại trong ngày (đã có dự báo để trả), xem log
+        logging.info(f'[perf] ghi DB {time.perf_counter() - t3:.0f} s')
     except Exception as e:
         logging.exception('Làm mới dự báo lỗi')
         _state.update(error=str(e), failed=time.time())

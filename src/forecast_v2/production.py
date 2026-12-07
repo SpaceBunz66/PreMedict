@@ -4,16 +4,17 @@
 vừa extract. Đầu ra: bảng dài (ma_tinh, csyt_id, field, ds, q10, q50, q90) cho đủ 20 chỉ tiêu của hợp đồng
 hoc.dtm_hoc_kcb_theo_ngay_predict (extract.PREDICT_FIELDS).
 """
+import io
 import json
 import logging
 import os
+import time
 from contextlib import closing
 
 import numpy as np
 import pandas as pd
 import psycopg2
 import yaml
-from psycopg2.extras import execute_values
 
 from forecast_v2 import calendar_vn, clean, extract, features, metrics
 from forecast_v2.extract import PREDICT_FIELDS
@@ -146,18 +147,22 @@ def write_db(fc):
         logging.info('WRITE_DB tắt: không ghi DB')
         return 0
     w = wide(fc)
-    rows = list(w.astype(object).itertuples(index=False, name=None))  # object: int/float Python, psycopg2 không nhận numpy.int64
+    cols = ', '.join(w.columns)
+    buf = io.StringIO(w.to_csv(index=False, header=False))  # dựng xong dữ liệu rồi mới mở kết nối
+    t = time.perf_counter()
     with closing(connect_rw()) as conn, conn, conn.cursor() as cur:
+        # Nạp vào bảng tạm bằng COPY, xong mới khóa và đổi dữ liệu bằng 2 câu lệnh: giữ kết nối và khóa vài giây
+        cur.execute(f'CREATE TEMP TABLE new_predict ON COMMIT DROP AS SELECT {cols} FROM {TABLE} WITH NO DATA')
+        cur.copy_expert('COPY new_predict FROM STDIN WITH (FORMAT csv)', buf)
+        cur.execute('ANALYZE new_predict')
         # Bảng không có khóa duy nhất (ma_tinh, csyt_id, time_id): hai lần ghi chồng nhau (API, CronJob, nhiều pod) để
         # lại dòng trùng. Khóa theo tên này bắt chúng ghi lần lượt, tự nhả khi commit/rollback.
         cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (TABLE,))
-        # ~3.200 CSYT × 30 ngày ≈ 100 nghìn dòng: 1.000 dòng một câu lệnh
-        execute_values(cur, f'DELETE FROM {TABLE} t USING (VALUES %s) AS v(ma_tinh, csyt_id, time_id) '
-                            'WHERE t.ma_tinh = v.ma_tinh AND t.csyt_id = v.csyt_id AND t.time_id = v.time_id',
-                       [r[:3] for r in rows], page_size=1000)
-        execute_values(cur, f'INSERT INTO {TABLE} ({", ".join(w.columns)}) VALUES %s', rows, page_size=1000)
-    logging.info(f'Đã ghi {len(rows):,} dòng vào {TABLE}')
-    return len(rows)
+        cur.execute(f'DELETE FROM {TABLE} t USING new_predict v '
+                    'WHERE t.ma_tinh = v.ma_tinh AND t.csyt_id = v.csyt_id AND t.time_id = v.time_id')
+        cur.execute(f'INSERT INTO {TABLE} ({cols}) SELECT {cols} FROM new_predict')
+    logging.info(f'Đã ghi {len(w):,} dòng vào {TABLE}. [perf] giữ kết nối {time.perf_counter() - t:.1f} s')
+    return len(w)
 
 
 def connect_rw():

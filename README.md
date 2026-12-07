@@ -209,9 +209,10 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | `configs/base.yaml` | toàn bộ tham số |
 | `calendar/vn_holidays.csv` | lịch nghỉ lễ Việt Nam |
 | `tests/` | test (`python -m pytest -q`) |
-| `docs/` | `report_summary.md` (kết luận), `report_config.md` (cấu hình và số liệu) |
+| `docs/` | `report_summary.md` (kết luận), `report_config.md` (cấu hình và số liệu), `plan_hieu_nang.md` (kế hoạch tối ưu tốc độ) |
 | `dashboard/` | trang xem dự báo |
 | `scripts/check_db.py` | so một DB với snapshot đã có (chỉ đọc) |
+| `scripts/bench_api.py`, `scripts/profile_refresh.py` | đo tốc độ API và bước làm mới dự báo (`docs/plan_hieu_nang.md` mục 6) |
 | `Dockerfile`, `requirements-serve.txt`, `k8s/` | image production và manifest k8s (mục 10) |
 | `model/` | model đóng vào image; chỉ có trên nhánh `forecast_v2` (repo này và GitLab), không lên GitHub (mục 10) |
 | `data/`, `runs/`, `artifacts/` | snapshot, kết quả backtest, model; **chỉ ở máy local, không commit** (dữ liệu y tế) |

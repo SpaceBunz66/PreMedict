@@ -13,6 +13,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from forecast_v2.calendar_vn import tet_days
+from forecast_v2.clean import rolling_within
 
 LAGS = [0, 1, 2, 3, 4, 5, 6, 13, 20, 27]
 WINDOWS = [7, 14, 28, 56]
@@ -30,7 +31,8 @@ def origin_features(df):
     """Feature của mỗi dòng khi dòng đó là gốc t. df: sắp theo (unique_id, ds), mỗi chuỗi là lịch ngày liên tục."""
     ym = df.y.where(df.available_mask > 0)
     g = ym.groupby(df.unique_id)
-    roll = lambda w, how, mp: g.transform(lambda s: getattr(s.rolling(w, min_periods=mp), how)())
+    codes = g.ngroup().to_numpy()
+    roll = lambda w, how, mp: rolling_within(ym, codes, w, how, mp)
     level = roll(28, 'mean', 7).fillna(roll(365, 'mean', 1)).clip(lower=1)  # tháng bị mask cả tháng: lùi về 365 ngày
     f = {'level': level}
     for k in LAGS:
