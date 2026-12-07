@@ -149,7 +149,7 @@ Mỗi dòng là dự báo một ngày (`ds`) cho một chuỗi (`csyt_id`, chỉ
 | `cover80` | tỷ lệ số thật nằm trong q10–q90, mong muốn gần 0,80 |
 | `mase` | so với dự báo "lặp lại tuần trước", nhỏ hơn 1 là tốt hơn |
 
-**Dashboard:** dashboard dùng để xem trực quan, chỉ chạy trên máy của bạn.
+**Dashboard:** trang demo để xem trực quan, chỉ có trên máy dev (`dashboard/` nằm trong `.gitignore`, clone về sẽ không có).
 
 ```powershell
 python dashboard/build_data.py     # đọc artifact mới nhất trong artifacts/lgbm/ -> dashboard/data.js
@@ -210,7 +210,7 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | `calendar/vn_holidays.csv` | lịch nghỉ lễ Việt Nam |
 | `tests/` | test (`python -m pytest -q`) |
 | `docs/` | `report_summary.md` (kết luận), `report_config.md` (cấu hình và số liệu), `plan_hieu_nang.md` (kế hoạch tối ưu tốc độ) |
-| `dashboard/` | trang xem dự báo |
+| `dashboard/` | trang demo xem dự báo; **chỉ ở máy local, không commit** |
 | `scripts/check_db.py` | so một DB với snapshot đã có (chỉ đọc) |
 | `scripts/bench_api.py`, `scripts/profile_refresh.py` | đo tốc độ API và bước làm mới dự báo (`docs/plan_hieu_nang.md` mục 6) |
 | `Dockerfile`, `requirements-serve.txt`, `k8s/` | image production và manifest k8s (mục 10) |

@@ -4,7 +4,8 @@ runs/
 artifacts/
 # model đóng vào image: chỉ commit trên nhánh GitLab (git add -f), không lên GitHub public
 model/
-dashboard/data.js
+# trang demo để test trên máy, không thuộc service
+dashboard/
 
 # Môi trường và bí mật
 .venv*/
