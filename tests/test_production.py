@@ -1,5 +1,6 @@
 """Production: dự báo từ thư mục model (không train lại), đủ 20 chỉ tiêu của bảng dự báo, API giữ key JSON cũ."""
 import json
+import shutil
 from datetime import date
 
 import numpy as np
@@ -58,6 +59,16 @@ def test_forecast_all_fields(run):
     b = fc[fc.field == 'bhyt'].set_index(['csyt_id', 'ds'])
     np.testing.assert_allclose(b.q50, t.q50 / 2, rtol=1e-6)  # suy ra theo tỉ lệ 28 ngày
     assert (fc[fc.field == 'tu_vong'].q50 == 0).all()
+
+
+def test_model_csyt_without_usable_history(run, tmp_path):
+    """CSYT có trong static.csv mà model không dự báo được, vẫn có lượt khám gần đây: dùng mean4, không làm hỏng cả lượt."""
+    fc, *_, snap = run
+    model = shutil.copytree(snap.parent / 'model', tmp_path / 'model')
+    s = pd.read_csv(model / 'static.csv', dtype={'ma_tinh': str})
+    c = s.iloc[[0]].assign(csyt_id='c', ma_tinh='25', **{k: False for k in s if k.startswith('use_')})
+    pd.concat([s, c]).to_csv(model / 'static.csv', index=False)
+    pd.testing.assert_frame_equal(production.forecast(model, snap), fc)
 
 
 def test_wide_matches_old_table(run):

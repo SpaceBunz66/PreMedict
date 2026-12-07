@@ -79,7 +79,7 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     extra[q] = extra[q].mul(extra.pop('k'), axis=0)
     out = pd.concat([fc[['csyt_id', 'field', 'ds', *q]], extra, mean4(small, cutoff, cfg['features']['horizon'])],
                     ignore_index=True)
-    out['ma_tinh'] = out.csyt_id.map(pd.concat([static.ma_tinh, small.groupby('csyt_id').ma_tinh.first()]))
+    out['ma_tinh'] = out.csyt_id.map(static.ma_tinh.combine_first(small.groupby('csyt_id').ma_tinh.first()))
     out = out[['ma_tinh', 'csyt_id', 'field', 'ds', *q]].sort_values(['csyt_id', 'field', 'ds'], ignore_index=True)
     missing = set(static.index) - set(out.csyt_id)
     if missing:  # CSYT ngừng gửi số: fold bỏ chuỗi, 28 ngày cuối cũng không có lượt khám

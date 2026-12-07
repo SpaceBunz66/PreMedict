@@ -315,10 +315,11 @@ curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: applica
 ### Trước khi merge vào staging
 
 Jenkins chỉ thay image, không đổi cấu hình của deployment `python-ai-predict`, nên người quản lý cụm cần kiểm tra (`kubectl -n dms-pm1-v20 get deploy python-ai-predict -o yaml`):
-1. Có đủ biến `DB_*`. Code cũ có giá trị mặc định trong `read_pg.py`, code mới thì không.
+1. Có đủ biến `DB_*`. Code cũ có giá trị mặc định trong `read_pg.py` (DB dev/test), code mới thì không. Số thật trên DB dev/test dừng ở 18/06/2026 (kiểm tra 07/12/2026): nối vào đó thì service chạy được nhưng chỉ ra dự báo 08/06–07/07/2026.
 2. Có `PREDICT_TOKEN` (job AI), cách đặt ở mục Bật ghi DB.
 3. Bộ nhớ: request 4Gi, limit 6Gi. Dự báo mỗi ngày đỉnh khoảng 4,2 GB; limit của Prophet cũ có thể thấp hơn.
 4. Image để `WRITE_DB=0`. Khi đã được duyệt ghi DB thì bật bằng env của deployment (mục Bật ghi DB), không sửa `Dockerfile`. Chưa bật thì sau khi thay service, bảng dự báo CSYT và log job AI ngừng cập nhật.
+5. Có `readinessProbe` hoặc `livenessProbe` gọi `GET /health` (mẫu trong `k8s/api.yaml`). Service không tự hẹn giờ như code cũ: không ai gọi `/health` hay API thì không có dự báo mới và không ghi DB.
 
 ### Bật ghi DB
 
