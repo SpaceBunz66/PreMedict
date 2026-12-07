@@ -130,9 +130,11 @@ def calibration(names):
         print(f'Đã ghi {run / f"interval_factors_{name}.csv"}')
 
 
-def final(snap, cfg, names):
+def final(snap, cfg, names, base=None):
     """train-final (plan §P8): train trên toàn bộ dữ liệu tới ngày cuối có dữ liệu, dự báo horizon ngày sau đó,
-    lưu artifacts/<model>/<run_id>/: model, forecast.csv, importance.csv, config.yaml, manifest.json, metric backtest."""
+    lưu artifacts/<model>/<run_id>/: model, forecast.csv, importance.csv, config.yaml, manifest.json, metric backtest.
+    base: thư mục model để lấy hệ số khoảng tin cậy thay cho run backtest mới nhất (retrain: image không có runs/).
+    Trả về thư mục đã lưu."""
     if names != ['lgbm']:
         raise ValueError('train-final: hiện chỉ lưu được model lgbm (--models lgbm)')
     st, long, daily = load(snap, cfg)
@@ -149,8 +151,8 @@ def final(snap, cfg, names):
     assert len(fc) == len(st) * h and fc.q50.notna().all(), 'thiếu dự báo cho một số chuỗi'
     train_rows = fc.attrs['train_rows']  # merge bên dưới làm mất attrs
     fc.attrs['importance'].sort_values(ascending=False).rename('gain').to_csv(out / 'importance.csv')
-    runs = latest_runs('lgbm')
-    factors = runs[-1] / 'interval_factors_lgbm.csv' if runs else None
+    runs = [] if base else latest_runs('lgbm')
+    factors = (base or runs[-1]) / 'interval_factors_lgbm.csv' if base or runs else None
     if factors and factors.exists():  # A5: khoảng tin cậy hiệu chỉnh trên validation của run backtest
         shutil.copy(factors, out / factors.name)
         fc = metrics.calibrate(fc.assign(model='lgbm', h=(fc.ds - cutoff).dt.days),
@@ -167,6 +169,7 @@ def final(snap, cfg, names):
                 'csyt': int(st.csyt_id.nunique()), 'series': len(st), 'train_rows': train_rows,
                 'seconds': round(seconds), **provenance(), 'backtest_run': runs[-1].name if runs else None}
     save(out, manifest, cfg)
+    return out
 
 
 def static_csv(snap, cfg, out):
@@ -184,7 +187,11 @@ def static_csv(snap, cfg, out):
 
 def provenance():
     """Commit code và sha256 lịch lễ, ghi vào manifest của artifact."""
-    git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True).stdout.strip()
+    def git(*a):
+        try:
+            return subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True).stdout.strip()
+        except FileNotFoundError:  # image production không cài git
+            return ''
     return {'git_commit': git('rev-parse', 'HEAD'), 'git_dirty': bool(git('status', '--porcelain', '--untracked-files=no')),
             'calendar_sha256': hashlib.sha256(HOLIDAYS_CSV.read_bytes()).hexdigest()}
 

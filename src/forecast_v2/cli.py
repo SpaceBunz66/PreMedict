@@ -12,7 +12,9 @@
                                                                 # chấm dự báo của artifact bằng số thật của snapshot
        python -m forecast_v2.cli predict --artifact model [--snapshot YYYY-MM-DD]   # production: extract 2 năm gần
                                   # nhất (không có --snapshot), dự báo bằng model có sẵn -> runs/predict_<snapshot>/;
-                                  # ghi DB chỉ khi WRITE_DB=1"""
+                                  # ghi DB chỉ khi WRITE_DB=1
+       python -m forecast_v2.cli retrain [--snapshot YYYY-MM-DD]   # job hằng tháng: extract -> train, chỉ thay model khi
+                                  # thi thử không kém model đang dùng (retrain.py)"""
 import argparse
 import importlib
 import sys
@@ -30,7 +32,8 @@ def main():
         stream.reconfigure(encoding='utf-8')  # stderr: thanh tiến độ tqdm
     p = argparse.ArgumentParser(prog='forecast_v2')
     p.add_argument('command', choices=['extract', 'quality', 'facilities', 'weather', 'features', 'backtest',
-                                        'train-final', 'train-far', 'tune', 'calibrate', 'report', 'evaluate', 'predict'])
+                                        'train-final', 'train-far', 'tune', 'calibrate', 'report', 'evaluate', 'predict',
+                                        'retrain'])
     p.add_argument('--snapshot', help='thư mục con của data/; mặc định: hôm nay (extract), mới nhất (quality)')
     p.add_argument('--config', default=ROOT / 'configs' / 'base.yaml')
     p.add_argument('--models', default='snaive7,mean4', help='backtest: tên model, cách nhau bởi dấu phẩy')
@@ -66,6 +69,10 @@ def main():
         print(f'Gốc {fc.attrs["cutoff"]:%d/%m/%Y}, dự báo {fc.ds.min():%d/%m/%Y} → {fc.ds.max():%d/%m/%Y}: '
               f'{fc.csyt_id.nunique()} CSYT. Đã ghi {out / "forecast.csv"}')
         production.write_db(fc)
+        return
+    if args.command == 'retrain':  # config lấy từ model đang dùng: image không có configs/
+        from forecast_v2 import retrain
+        retrain.run(DATA_DIR / args.snapshot if args.snapshot else None)
         return
     if args.command == 'calibrate':
         backtest.calibration(args.models.split(','))

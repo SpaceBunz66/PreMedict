@@ -5,7 +5,7 @@ Giữ nguyên request/response JSON và kiểu báo lỗi (HTTP 200 kèm 'error'
 - cấp tỉnh: /predict, /predict/daterange (data_code), /predict/datamart = tổng dự báo CSYT trong tỉnh (production.province),
   A91 theo tháng (production.a91);
 - job AI và log của nó (ai_job.py): /predict/ai-job/trigger, /api/predict/result, /hoc-user/api/prediction-logs;
-- /health, /provinces; /train, /train/all không còn việc gì (model train trên máy dev, đóng trong image).
+- /health, /provinces; /train, /train/all không còn việc gì (model train bằng job hằng tháng, retrain.py).
 
 Dự báo tính sẵn một lần mỗi ngày (production.forecast, ~5 phút: đọc DB + dựng feature), giữ trong bộ nhớ; làm mới ở
 luồng nền khi sang ngày mới, trong lúc chờ vẫn trả bản cũ, xong thì ghi bảng dự báo CSYT (WRITE_DB=1; thay job 2 ngày/lần
@@ -29,7 +29,6 @@ from forecast_v2.extract import PREDICT_FIELDS
 from forecast_v2.perf import peak_rss_gb
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
-MODEL_DIR = Path(os.environ.get('MODEL_DIR', 'model'))
 # Snapshot riêng của API (không phải data/): mỗi lần làm mới xóa snapshot cũ trong thư mục này
 DATA = Path(os.environ.get('SERVE_DATA_DIR', Path(tempfile.gettempdir()) / 'forecast_v2_serve'))
 # Lỗi thì 30 phút sau mới thử lại: mỗi lần làm mới đọc 2 năm DB prod (~3 phút) mà probe /health gọi 30 giây/lần.
@@ -78,7 +77,7 @@ def _refresh():
             t0 = time.perf_counter()
             snap = extract.run(str(DATA / date.today().isoformat()), since=date.today().year - 2)
             t1 = time.perf_counter()
-            fc = production.forecast(MODEL_DIR, snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
+            fc = production.forecast(production.model_dir(), snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
             # pandas chép sâu attrs ở mỗi phép cắt bảng; rows có ~10 nghìn mục nên mỗi request CSYT tốn thêm ~340 ms
             attrs, fc.attrs = fc.attrs, {}
             province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
@@ -89,7 +88,8 @@ def _refresh():
                 if old != snap:
                     shutil.rmtree(old, ignore_errors=True)
             # [perf]: số đo của docs/plan_hieu_nang.md (grep "[perf]" trong log pod)
-            logging.info(f'Dự báo mới: gốc {attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT. [perf] đọc DB '
+            logging.info(f'Dự báo mới: gốc {attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT, model học '
+                         f'tới {attrs["model"].get("train_until")}. [perf] đọc DB '
                          f'{t1 - t0:.0f} s, dự báo {t2 - t1:.0f} s, RAM đỉnh {peak_rss_gb():.2f} GB')
         t3 = time.perf_counter()
         if production.write_db(_state['fc']):  # 0 khi WRITE_DB tắt
@@ -217,6 +217,7 @@ def health():
     attrs = _state.get('attrs')
     return jsonify({'status': 'ok', 'message': 'API is running',
                     'forecast_cutoff': str(attrs['cutoff'].date()) if attrs else None,  # None: pod chưa có dự báo
+                    'model_train_until': attrs['model'].get('train_until') if attrs else None,  # job train lại mỗi tháng
                     'last_write': _state.get('written')})  # None: chưa ghi DB lần nào từ khi pod lên, hoặc WRITE_DB tắt
 
 
@@ -231,7 +232,7 @@ def get_provinces():
 @app.route('/train', methods=['POST'])
 @app.route('/train/all', methods=['POST'])
 def train():
-    return jsonify({'message': 'Không train theo request: model LightGBM train trên máy dev rồi đóng vào image',
+    return jsonify({'message': 'Không train theo request: model LightGBM train lại bằng job hằng tháng',
                     'status': 'skipped'})
 
 

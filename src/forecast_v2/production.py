@@ -10,6 +10,7 @@ import logging
 import os
 import time
 from contextlib import closing
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -21,6 +22,15 @@ from forecast_v2.extract import PREDICT_FIELDS
 from forecast_v2.models import lgbm
 
 TABLE = 'hoc.dtm_hoc_kcb_theo_ngay_predict'
+
+
+def model_dir():
+    """Model đang dùng: bản có train_until mới nhất trong số model đóng trong image (MODEL_DIR) và các bản job train lại
+    đã đưa vào volume MODEL_STORE/<giờ>/ (retrain.py). Quay lại bản trước: xóa thư mục mới nhất trong MODEL_STORE."""
+    dirs = [Path(os.environ.get('MODEL_DIR', 'model'))]
+    if store := os.environ.get('MODEL_STORE'):
+        dirs += Path(store).glob('20*')
+    return max(dirs, key=lambda d: (json.loads((d / 'manifest.json').read_text(encoding='utf-8'))['train_until'], d.name))
 
 
 def load_model(model_dir):

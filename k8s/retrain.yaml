@@ -1,0 +1,45 @@
+# Job train lại model 02:00 ngày 1 hằng tháng (forecast_v2/retrain.py; README mục 10, Train lại hằng tháng).
+# Sửa REGISTRY/forecast-v2:TAG thành ĐÚNG image service đang chạy. Jenkins chỉ đổi image của deployment, nên mỗi lần
+# deploy phải đổi cả ở đây: kubectl -n dms-pm1-v20 set image cronjob/forecast-v2-retrain retrain=<image>
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: forecast-v2-models
+  namespace: dms-pm1-v20
+spec:
+  accessModes: [ReadWriteMany]     # job ghi, pod API đọc; cụm không có RWX: ReadWriteOnce và ép hai pod vào cùng node
+  resources: {requests: {storage: 1Gi}}   # ~13 MB mỗi tháng
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forecast-v2-retrain
+  namespace: dms-pm1-v20
+spec:
+  schedule: "0 2 1 * *"
+  timeZone: Asia/Ho_Chi_Minh       # cần k8s >= 1.25; cụm cũ hơn thì bỏ dòng này (chạy 02:00 UTC = 09:00 ngày 1)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1              # thử lại một lần (DB chập chờn); model mới kém hơn cũng tính là lỗi để còn thấy được
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: {fsGroup: 2000}   # appuser (uid 2000) ghi được vào volume
+          containers:
+            - name: retrain
+              image: REGISTRY/forecast-v2:TAG
+              command: ["python", "-m", "forecast_v2.cli", "retrain"]
+              envFrom: [{secretRef: {name: forecast-v2-db}}]   # DB_HOST … DB_PASSWORD; job chỉ đọc DB
+              env:
+                - {name: MODEL_STORE, value: /models}
+                - {name: OMP_NUM_THREADS, value: "4"}   # không đặt thì LightGBM chiếm mọi lõi của node
+              resources:
+                requests: {cpu: "2", memory: 10Gi}
+                limits: {memory: 12Gi}       # train-final trên máy dev đỉnh 8,35 GB
+              volumeMounts: [{name: models, mountPath: /models}]
+          volumes:
+            - name: models
+              persistentVolumeClaim: {claimName: forecast-v2-models}

@@ -185,6 +185,7 @@ def test_api_errors_like_old(client, run):
         r = client.post('/predict/ma_csyt', json=body)
         assert r.status_code == 200 and 'error' in r.get_json()
     assert client.get('/health').get_json() == {'status': 'ok', 'message': 'API is running', 'last_write': None,
+                                                'model_train_until': None,  # manifest của test không có train_until
                                                 'forecast_cutoff': str(run[0].attrs['cutoff'].date())}
 
 
