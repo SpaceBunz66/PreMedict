@@ -30,6 +30,7 @@ man = json.loads((art / 'manifest.json').read_text(encoding='utf-8'))
 snap = ROOT / 'data' / man['snapshot']
 
 fc = pd.read_csv(art / 'forecast.csv', dtype={'ma_tinh': str, 'csyt_id': str}, parse_dates=['ds'])
+DERIVED = [f for f in DERIVED if f not in set(fc.field)]  # forecast của production.forecast đã có đủ 20 chỉ tiêu
 units = fc[['ma_tinh', 'csyt_id']].drop_duplicates().sort_values(['ma_tinh', 'csyt_id']).reset_index(drop=True)
 
 raw = pd.concat([pd.read_parquet(snap / f'daily_{y}.parquet', columns=['ma_tinh', 'csyt_id', 'time_id', *FIELDS])

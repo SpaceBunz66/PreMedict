@@ -22,12 +22,13 @@
   .tools, .filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
   .ib { width: 47px; height: 42px; border: 0; border-radius: 4px; background: var(--btn); color: #fff; cursor: pointer; display: grid; place-items: center; }
   .ib.off { opacity: .55; }
-  select, input[type=date] { height: 42px; border: 1px solid #c8ced8; border-radius: 3px; padding: 0 10px; font: inherit; font-size: 16px; background: var(--input); color: var(--text); }
+  select, input[type=date], input[type=search] { height: 42px; border: 1px solid #c8ced8; border-radius: 3px; padding: 0 10px; font: inherit; font-size: 16px; background: var(--input); color: var(--text); }
   .filters label { font-size: 16px; margin-left: 8px; }
   .date { display: flex; } .date input { border-radius: 3px 0 0 3px; width: 152px; }
   .date input::-webkit-calendar-picker-indicator { display: none; }
   .date button { width: 46px; border: 0; border-radius: 0 3px 3px 0; background: var(--btn); color: #fff; cursor: pointer; }
   #unit { width: 345px; max-width: 100%; }
+  #q { width: 300px; max-width: 100%; }
   .search { height: 42px; width: 315px; max-width: 100%; border: 2px solid #8fb4ff; border-radius: 3px; background: var(--btn); color: #fff; font: inherit; font-size: 17px; cursor: pointer; }
   .main { display: grid; grid-template-columns: 275px 1fr 1fr; gap: 26px 46px; }
   .kpis { grid-row: span 3; display: flex; flex-direction: column; gap: 18px; }
@@ -58,6 +59,8 @@
     <button class="ib" id="eye" title="Ẩn/hiện số liệu trên biểu đồ"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5C6 5 2 12 2 12s4 7 10 7 10-7 10-7-4-7-10-7zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8z"/><circle cx="12" cy="12" r="2"/></svg></button>
     <label>Chọn màu</label>
     <select id="pal"><option value="sys">Hệ thống</option><option value="alt">Tương phản</option></select>
+    <label for="q">Tìm CSYT</label>
+    <input type="search" id="q" list="qs" placeholder="Gõ tên hoặc mã CSYT"><datalist id="qs"></datalist>
   </div>
   <div class="filters">
     <label for="from">Từ ngày</label>
@@ -244,6 +247,19 @@ function render() {
 function rebuild() { charts.forEach(c => c.dispose()); charts = []; render(); }
 
 $('go').onclick = render;
+// Ô tìm CSYT: gợi ý là chữ của các lựa chọn trong #unit ("mã · tên", "Toàn tỉnh …"). Chọn gợi ý (input) hoặc gõ một
+// đoạn rồi Enter (change: lấy lựa chọn đầu tiên chứa đoạn đó, không phân biệt hoa thường) -> đặt #unit và vẽ lại.
+// shortcut: so khớp phải gõ đúng dấu tiếng Việt; cần tìm không dấu thì bỏ dấu cả hai phía bằng normalize('NFD').
+const UNITS = new Map([...$('unit').options].map(o => [o.text, o.value]));
+$('qs').append(...[...UNITS.keys()].map(t => new Option(t, t)));
+$('q').oninput = $('q').onchange = e => {
+  const s = e.target.value.trim().toLowerCase(), keys = [...UNITS.keys()];
+  const hit = keys.find(t => t.toLowerCase() === s) ?? (e.type === 'change' && s ? keys.find(t => t.toLowerCase().includes(s)) : undefined);
+  if (hit === undefined || $('unit').value === UNITS.get(hit)) return;
+  $('unit').value = UNITS.get(hit);
+  e.target.value = hit;
+  render();
+};
 $('pal').onchange = e => { st.pal = e.target.value; render(); };
 $('eye').onclick = () => { st.labels = !st.labels; $('eye').classList.toggle('off', !st.labels); render(); };
 $('dark').onclick = () => { st.dark = !st.dark; document.body.classList.toggle('dark', st.dark); rebuild(); };
