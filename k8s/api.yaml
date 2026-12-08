@@ -26,7 +26,7 @@ spec:
             - {name: TZ, value: Asia/Ho_Chi_Minh}
           resources:
             requests: {cpu: 500m, memory: 4Gi}
-            limits: {memory: 6Gi}          # đo 01/12/2026: dự báo 2.791 CSYT đỉnh 4,2 GB, 90 giây
+            limits: {memory: 6Gi}          # đo 08/12/2026: dự báo 3.292 CSYT đỉnh 4,5 GB, 53 giây (0,5 CPU: 118 giây)
           readinessProbe:                  # /health cũng khởi động việc chuẩn bị/làm mới dự báo mỗi ngày
             httpGet: {path: /health, port: http}
             periodSeconds: 30

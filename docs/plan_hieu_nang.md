@@ -291,3 +291,4 @@ kubectl -n dms-pm1-v20 logs deploy/<tên deployment> --since=24h | Select-String
 | 07/12/2026 | `write_db` dùng COPY, 98.520 dòng, bảng tạm trên DB dev/test: thời gian giữ kết nối | 24–27 s | 3,8 s (giữ khóa 0,8 s) |
 | 07/12/2026 | P1.1: tìm nhị phân theo `csyt_id`, tách `attrs` khỏi bảng dự báo; `/predict/ma_csyt`, 60 CSYT, `rows` cỡ thật, response giống hệt | 426 ms | 7,7 ms |
 | 07/12/2026 | Như trên, qua HTTP, 16 request cùng lúc (trước: đo với `rows` rỗng) | 9,7 request/giây, p95 2.209 ms | 76 request/giây, p95 279 ms |
+| 08/12/2026 | Chạy image trong container 6 GB RAM, snapshot 07/12: tính dự báo; `/predict/ma_csyt` 16 request cùng lúc (README mục 10, Tốc độ và tài nguyên) | — | 6 CPU: 53 s, 45 request/giây; 0,5 CPU: 118 s, 16 request/giây; RAM đỉnh 4,5 GB |
