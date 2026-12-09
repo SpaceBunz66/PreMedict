@@ -71,16 +71,17 @@ def test_model_csyt_without_usable_history(run, tmp_path):
     pd.testing.assert_frame_equal(production.forecast(model, snap), fc)
 
 
-def test_model_csyt_stopped_reporting_gets_no_forecast(run, tmp_path):
-    """CSYT của model ngừng gửi số (không có lượt khám trong 28 ngày tới gốc): không dự báo, như CSYT ngoài model."""
+def test_model_csyt_without_recent_data_still_forecast(run, tmp_path):
+    """CSYT của model mất số 28 ngày tới gốc (thường là lỗi nạp cả tỉnh): vẫn dự báo, tới khi job train lại bỏ khỏi
+    static.csv. CSYT ngoài model thì không (test_small_csyt_mean4_and_province)."""
     fc, *_, snap = run
     raw = pd.read_parquet(snap / 'daily_2025.parquet')
     stopped = (raw.csyt_id == 'b') & (raw.time_id > int(f'{DAYS[-1] - pd.Timedelta(days=28):%Y%m%d}'))
     (tmp_path / snap.name).mkdir()
     raw[~stopped].to_parquet(tmp_path / snap.name / 'daily_2025.parquet', index=False)
     out = production.forecast(snap.parent / 'model', tmp_path / snap.name)
-    assert out.attrs['cutoff'] == fc.attrs['cutoff']  # b ngừng trước gốc chứ gốc không lùi
-    assert set(out.csyt_id) == {'a', 'c'}
+    assert out.attrs['cutoff'] == fc.attrs['cutoff']  # b mất số trước gốc chứ gốc không lùi
+    assert set(out.csyt_id) == {'a', 'b', 'c'} and (out[out.csyt_id == 'b'].q50 > 0).any()
 
 
 def test_cutoff_day_skips_partial_tail_but_not_holiday():

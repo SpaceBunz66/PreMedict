@@ -64,7 +64,7 @@ Service dừng ở bước ghi DB. Màn hình hiển thị là của hệ thốn
 | Cấp tỉnh | tổng dự báo các CSYT trong tỉnh |
 | A91 (sốt xuất huyết, theo tháng) | trung bình cùng tháng của 3 năm trước |
 
-CSYT không có lượt khám nào trong 28 ngày tới gốc thì không có dự báo.
+CSYT ngoài `static.csv` không có lượt khám nào trong 28 ngày tới gốc thì không có dự báo. CSYT trong `static.csv` mất số (thường do lỗi nạp dữ liệu cả tỉnh) vẫn được LightGBM dự báo theo mức trước đó, tới lần train lại kế tiếp; job train lại bỏ CSYT mất số quá 30 ngày.
 
 LightGBM nhìn vào các gợi ý (feature): số lượt những ngày gần đây, thứ trong tuần, lễ, Tết, âm lịch, cùng thời điểm năm trước, tuyến, hạng và vị trí CSYT. Model đoán "gấp mấy lần mức bình thường của CSYT" nên dùng chung được cho CSYT lớn và nhỏ.
 

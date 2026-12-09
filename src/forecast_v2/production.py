@@ -77,8 +77,8 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
 
     recent, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=27)))
     recent = recent[recent.ds <= cutoff]
-    # CSYT của model ngừng gửi số: mức 365 ngày vẫn cho dự báo như đang hoạt động, nên bỏ như CSYT ngoài model
-    fc = fc[fc.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
+    # CSYT của model mất số 28 ngày vẫn dự báo theo mức trước đó: thường là lỗi nạp cả tỉnh, không phải đóng cửa (01/12/2026:
+    # 166 CSYT tỉnh 44, 12 cùng mất số 26–30/10). Job train lại bỏ khỏi static.csv CSYT mất số quá 30 ngày.
     # Còn lượt khám mà model không dự báo: ~440 CSYT nhỏ (11% lượt, 30/10–26/11/2026) và CSYT của model bị fold bỏ
     small = recent[~recent.csyt_id.isin(fc.csyt_id) & recent.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
     recent = recent[recent.csyt_id.isin(fc.csyt_id)]
