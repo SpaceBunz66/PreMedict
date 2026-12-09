@@ -18,7 +18,7 @@ import requests
 import urllib3
 from psycopg2.extras import Json
 
-from forecast_v2 import extract, production
+from forecast_v2 import extract
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)  # API HOC gọi với verify=False như code cũ
 ENV = ('HOC_API_URL', 'PREDICT_API_URL', 'PREDICT_TOKEN')
@@ -75,7 +75,7 @@ def call_ai_predict(payload):
 def save_prediction_to_db(prediction_date, province_code, disease_code, response_data):
     """Lưu kết quả dự báo vào PostgreSQL (Upsert)."""
     try:
-        with closing(production.connect_rw()) as conn, conn, conn.cursor() as cur:
+        with closing(extract.connect_rw()) as conn, conn, conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO hoc.ai_prediction_logs (prediction_date, province_code, disease_code, response_data)
                 VALUES (%s, %s, %s, %s)

@@ -33,9 +33,9 @@ def test_drop_adds_to_config_drop(monkeypatch):
 
 
 def test_set_only_existing_keys_on_tagged_backtest(monkeypatch):
-    cfg = cli_cfg(monkeypatch, 'backtest', '--models', 'tide', '--set', 'models.tide.hidden_size=256',
-                  '--set', 'backtest.test=[]', '--tag', 'a3')
-    assert cfg['models']['tide']['hidden_size'] == 256 and cfg['backtest']['test'] == []
+    cfg = cli_cfg(monkeypatch, 'backtest', '--models', 'lgbm', '--set', 'models.lgbm.rounds=400',
+                  '--set', 'backtest.test=[]', '--tag', 'r400')
+    assert cfg['models']['lgbm']['rounds'] == 400 and cfg['backtest']['test'] == []
     for argv in (['backtest', '--set', 'backtest.test=[]'],                            # thiếu --tag
                  ['quality', '--set', 'quality.max_outlier_ratio=0.05', '--tag', 'x'],  # ghi đè file snapshot
                  ['backtest', '--set', 'models.lgbm.round=1200', '--tag', 'x'],         # gõ sai khóa lá

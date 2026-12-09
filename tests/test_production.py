@@ -71,6 +71,31 @@ def test_model_csyt_without_usable_history(run, tmp_path):
     pd.testing.assert_frame_equal(production.forecast(model, snap), fc)
 
 
+def test_model_csyt_stopped_reporting_gets_no_forecast(run, tmp_path):
+    """CSYT của model ngừng gửi số (không có lượt khám trong 28 ngày tới gốc): không dự báo, như CSYT ngoài model."""
+    fc, *_, snap = run
+    raw = pd.read_parquet(snap / 'daily_2025.parquet')
+    stopped = (raw.csyt_id == 'b') & (raw.time_id > int(f'{DAYS[-1] - pd.Timedelta(days=28):%Y%m%d}'))
+    (tmp_path / snap.name).mkdir()
+    raw[~stopped].to_parquet(tmp_path / snap.name / 'daily_2025.parquet', index=False)
+    out = production.forecast(snap.parent / 'model', tmp_path / snap.name)
+    assert out.attrs['cutoff'] == fc.attrs['cutoff']  # b ngừng trước gốc chứ gốc không lùi
+    assert set(out.csyt_id) == {'a', 'c'}
+
+
+def test_cutoff_day_skips_partial_tail_but_not_holiday():
+    """Gốc dự báo: bỏ các ngày cuối đang nạp dở (< 85% số CSYT), nhưng ngày lễ ít CSYT báo cáo vẫn là ngày có số."""
+    def daily(end, n):  # 20 CSYT báo cáo mỗi ngày từ 01/07/2025; n: {ngày: số CSYT báo cáo}
+        days = pd.date_range('2025-07-01', end)
+        k = np.array([n.get(f'{d:%Y-%m-%d}', 20) for d in days])
+        return pd.DataFrame({'csyt_id': np.concatenate([np.arange(i) for i in k]).astype(str),
+                             'ds': np.repeat(days, k), 'tong': 10.0})
+    tail = daily('2025-11-28', {'2025-11-27': 14, '2025-11-28': 14})
+    assert production.cutoff_day(tail, 0.85) == pd.Timestamp('2025-11-26')
+    holiday = daily('2025-09-04', {'2025-09-02': 8, '2025-09-03': 14, '2025-09-04': 14})  # 02/09: Quốc khánh
+    assert production.cutoff_day(holiday, 0.85) == pd.Timestamp('2025-09-02')
+
+
 def test_wide_matches_old_table(run):
     w = production.wide(run[0])
     assert w.columns.tolist() == ['ma_tinh', 'csyt_id', 'time_id', *PREDICT_FIELDS]
@@ -79,7 +104,7 @@ def test_wide_matches_old_table(run):
 
 def test_write_db_off_by_default(run, monkeypatch):
     monkeypatch.delenv('WRITE_DB', raising=False)
-    monkeypatch.setattr(production.psycopg2, 'connect', lambda **kw: pytest.fail('không được kết nối DB'))
+    monkeypatch.setattr(production.extract.psycopg2, 'connect', lambda **kw: pytest.fail('không được kết nối DB'))
     assert production.write_db(run[0]) == 0
 
 
@@ -98,7 +123,7 @@ def test_write_db_locks_before_delete_insert(run, monkeypatch):
     for k in ('DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'):
         monkeypatch.setenv(k, '0')
     monkeypatch.setattr(production.extract, 'load_env', lambda *a: None)
-    monkeypatch.setattr(production.psycopg2, 'connect', lambda **kw: Fake())
+    monkeypatch.setattr(production.extract.psycopg2, 'connect', lambda **kw: Fake())
     assert production.write_db(run[0]) == 3 * FAST['features']['horizon']
     assert [q.split()[0] for q in sql] == ['CREATE', 'COPY', 'ANALYZE', 'SELECT', 'DELETE', 'INSERT'] and 'advisory' in sql[3]
     assert len(rows) == 3 * FAST['features']['horizon'] and all(len(r.split(',')) == 3 + len(PREDICT_FIELDS) for r in rows)
@@ -184,6 +209,11 @@ def test_api_errors_like_old(client, run):
     for body in ({'ma_tinh': '24'}, {'ma_tinh': '24', 'ma_csyt': 'zz'}, {'ma_tinh': '01', 'ma_csyt': 'a'}):
         r = client.post('/predict/ma_csyt', json=body)
         assert r.status_code == 200 and 'error' in r.get_json()
+    for path in ('/predict/ma_csyt', '/predict/datamart_csyt', '/predict/datamart_csyt_all', '/predict'):  # periods sai kiểu
+        for periods in (None, 'x'):
+            r = client.post(path, json={'ma_tinh': '24', 'ma_csyt': 'a', 'province': '24', 'data_code': 'DTV_DASH_NGAY_LK',
+                                        'column': 'luot_kham', 'periods': periods})
+            assert r.status_code == 200 and 'error' in r.get_json(), (path, periods)
     assert client.get('/health').get_json() == {'status': 'ok', 'message': 'API is running', 'last_write': None,
                                                 'model_train_until': None,  # manifest của test không có train_until
                                                 'forecast_cutoff': str(run[0].attrs['cutoff'].date())}

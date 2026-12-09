@@ -14,7 +14,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import psycopg2
 import yaml
 
 from forecast_v2 import calendar_vn, clean, extract, features, metrics
@@ -78,6 +77,8 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
 
     recent, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=27)))
     recent = recent[recent.ds <= cutoff]
+    # CSYT của model ngừng gửi số: mức 365 ngày vẫn cho dự báo như đang hoạt động, nên bỏ như CSYT ngoài model
+    fc = fc[fc.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
     # Còn lượt khám mà model không dự báo: ~440 CSYT nhỏ (11% lượt, 30/10–26/11/2026) và CSYT của model bị fold bỏ
     small = recent[~recent.csyt_id.isin(fc.csyt_id) & recent.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
     recent = recent[recent.csyt_id.isin(fc.csyt_id)]
@@ -160,7 +161,7 @@ def write_db(fc):
     cols = ', '.join(w.columns)
     buf = io.StringIO(w.to_csv(index=False, header=False))  # dựng xong dữ liệu rồi mới mở kết nối
     t = time.perf_counter()
-    with closing(connect_rw()) as conn, conn, conn.cursor() as cur:
+    with closing(extract.connect_rw()) as conn, conn, conn.cursor() as cur:
         # Nạp vào bảng tạm bằng COPY, xong mới khóa và đổi dữ liệu bằng 2 câu lệnh: giữ kết nối và khóa vài giây
         cur.execute(f'CREATE TEMP TABLE new_predict ON COMMIT DROP AS SELECT {cols} FROM {TABLE} WITH NO DATA')
         cur.copy_expert('COPY new_predict FROM STDIN WITH (FORMAT csv)', buf)
@@ -173,10 +174,3 @@ def write_db(fc):
         cur.execute(f'INSERT INTO {TABLE} ({cols}) SELECT {cols} FROM new_predict')
     logging.info(f'Đã ghi {len(w):,} dòng vào {TABLE}. [perf] giữ kết nối {time.perf_counter() - t:.1f} s')
     return len(w)
-
-
-def connect_rw():
-    """Kết nối ghi (không READ ONLY như extract.connect): chỉ cho write_db và ai_job, cả hai chỉ ghi khi WRITE_DB=1."""
-    extract.load_env()
-    return psycopg2.connect(host=os.environ['DB_HOST'], port=int(os.environ['DB_PORT']), dbname=os.environ['DB_NAME'],
-                            user=os.environ['DB_USER'], password=os.environ['DB_PASSWORD'])

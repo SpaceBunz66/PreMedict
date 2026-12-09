@@ -20,14 +20,13 @@ from forecast_v2.calendar_vn import HOLIDAYS_CSV
 from forecast_v2.extract import ROOT
 
 MODELS = {'snaive7': 'baselines.snaive7', 'mean4': 'baselines.mean4', 'lgbm': 'lgbm.forecast',
-          'prophet_prod': 'prophet_prod.prod', 'prophet_clean': 'prophet_prod.cleaned',
-          'tide': 'nf_models.tide'}  # trong forecast_v2.models
+          'prophet_prod': 'prophet_prod.prod', 'prophet_clean': 'prophet_prod.cleaned'}  # trong forecast_v2.models
 EVAL = ['unique_id', 'ds', 'y', 'available_mask', 'tet_offset', 'is_holiday']
 
 
 def model(name):
     module, fn = MODELS[name].rsplit('.', 1)
-    return getattr(importlib.import_module(f'forecast_v2.models.{module}'), fn)  # import khi cần: lightgbm/torch nặng
+    return getattr(importlib.import_module(f'forecast_v2.models.{module}'), fn)  # import khi cần: lightgbm/prophet nặng
 
 
 def cutoffs(b, smoke):

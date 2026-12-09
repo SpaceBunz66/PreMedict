@@ -115,3 +115,15 @@ def test_no_weather_snapshot_equals_dropped_weather():
     for a, b in zip(lgbm.design(df, fs, CUT, H, 2, drop=('weather', 'clim')),
                     lgbm.design(dw, sw, CUT, H, 2, drop=('weather', 'clim'))):
         (pd.testing.assert_frame_equal if isinstance(a, pd.DataFrame) else np.testing.assert_array_equal)(a, b)
+
+def test_tune_folds_use_config_drop(monkeypatch):
+    """tune dựng mẫu bằng features.drop của config như train-final: snapshot không có khí tượng vẫn tune được."""
+    pytest.importorskip('optuna')
+    from forecast_v2 import features, tune
+    from test_no_leakage import inputs
+    daily, report, static, _, _ = inputs(False)
+    long, st, _ = features.table(daily, report, static, None, None, CFG)
+    monkeypatch.setattr(tune.backtest, 'load', lambda *a: (st, long, daily))
+    cfg = CFG | {'backtest': CFG['backtest'] | {'smoke': CFG['backtest']['smoke'] | {'cutoffs': [f'{CUT:%Y-%m-%d}']}}}
+    (Xt, *_), = tune.folds(None, cfg, smoke=True)
+    assert len(Xt) and not any(k.startswith(('w_', 'clim_')) for k in Xt)

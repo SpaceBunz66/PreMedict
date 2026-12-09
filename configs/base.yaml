@@ -66,20 +66,9 @@ models:
     params: {learning_rate: 0.0211, num_leaves: 163, min_data_in_leaf: 75, feature_fraction: 0.8395,
              bagging_fraction: 0.967, bagging_freq: 1, lambda_l2: 0.00255, tweedie_variance_power: 1.6133,
              max_bin: 127, seed: 0}
-  tide:                     # plan §P6; neuralforecast, CPU. Early stopping giữ lại horizon ngày cuối trước gốc làm validation
-    input_size: 56
-    hidden_size: 512          # mặc định của TiDE; ghi ra để --set đổi được (--set chỉ nhận khóa có sẵn)
-    max_steps: 1000
-    val_check_steps: 50
-    early_stop_patience_steps: 5
-    batch_size: 64            # số chuỗi mỗi batch
-    windows_batch_size: 512
-    learning_rate: 0.001
-    random_seed: 0
 
 report:                     # A7: run trong runs/ dùng cho báo cáo tổng (lệnh report); sửa khi chạy lại backtest
   main: 20261127-110228_snaive7-mean4-lgbm-prophet_prod-prophet_clean          # snapshot prod 2026-11-25, A1 (không ERA5)
-  tide: []                  # TiDE chạy trên snapshot cũ 2026-11-18 (131 CSYT), không gộp được với main
   ablation:                 # cùng snapshot, cùng code; bỏ holiday chưa chạy lại trên prod (phase 1: kết luận 3 phần tóm tắt)
     'A3 + ERA5 (w_*, clim_*)': 20261126-170023_snaive7-mean4-lgbm-prophet_prod-prophet_clean
   tet_cutoff: '2026-01-31'  # biểu đồ Tết 2026 theo tuyến

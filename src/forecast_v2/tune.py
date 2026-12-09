@@ -38,7 +38,8 @@ def folds(snap, cfg, smoke):
     out = []
     for cutoff in map(pd.Timestamp, b['smoke']['cutoffs'] if smoke else b['val']):
         df, fs = features.fold(long, st, daily, cutoff, cfg)
-        X, y, lv, train, pred, keys = lgbm.design(df, fs, cutoff, cfg['features']['horizon'], c['origin_step'])
+        X, y, lv, train, pred, keys = lgbm.design(df, fs, cutoff, cfg['features']['horizon'], c['origin_step'],
+                                                  cfg['features'].get('drop', ()))
         actual = keys[pred].merge(df[['unique_id', 'ds', 'y', 'available_mask']], on=['unique_id', 'ds'], how='left')
         ok = actual.available_mask.to_numpy() > 0
         out.append((X[train], y[train], lv[train], X[pred][ok], lv[pred][ok], actual.y.to_numpy()[ok]))

@@ -39,18 +39,21 @@ def use_env(name):
     load_env(ROOT / name)
 
 
-def connect(timeout_ms=900_000):
-    """Mở kết nối nằm trong một giao dịch READ ONLY (plan §0); dừng nếu server không xác nhận read-only.
-
-    Cấu hình như read_pg.py:9-13 nhưng không có mật khẩu mặc định. Mọi truy vấn chạy trong giao dịch
-    đầu tiên này: không commit, đóng kết nối là rollback.
-    """
+def connect_rw():
+    """Kết nối thường, không READ ONLY: chỉ production.write_db và ai_job ghi qua nó, cả hai chỉ ghi khi WRITE_DB=1.
+    Cấu hình như read_pg.py:9-13 nhưng không có mật khẩu mặc định."""
     load_env()
     missing = [v for v in DB_VARS if not os.environ.get(v)]
     if missing:
         raise RuntimeError(f'Thiếu {", ".join(missing)}: đặt biến môi trường hoặc tạo .env theo .env.example')
-    conn = psycopg2.connect(host=os.environ['DB_HOST'], port=int(os.environ['DB_PORT']), dbname=os.environ['DB_NAME'],
+    return psycopg2.connect(host=os.environ['DB_HOST'], port=int(os.environ['DB_PORT']), dbname=os.environ['DB_NAME'],
                             user=os.environ['DB_USER'], password=os.environ['DB_PASSWORD'])
+
+
+def connect(timeout_ms=900_000):
+    """Mở kết nối nằm trong một giao dịch READ ONLY (plan §0); dừng nếu server không xác nhận read-only.
+    Mọi truy vấn chạy trong giao dịch đầu tiên này: không commit, đóng kết nối là rollback."""
+    conn = connect_rw()
     try:
         # BEGIN ... READ ONLY cho từng giao dịch; REPEATABLE READ để mọi file của một snapshot nhất quán.
         conn.set_session(readonly=True, isolation_level='REPEATABLE READ')

@@ -2,11 +2,11 @@
        python -m forecast_v2.cli extract --env .env.devtest --snapshot devtest-2026-11-25   # DB khác .env (prod); tên
                                                          # không dạng YYYY-MM-DD nên các lệnh khác không tự chọn
        python -m forecast_v2.cli backtest --models snaive7,mean4 [--smoke] [--drop weather,clim]  # --drop: ablation lgbm
-       python -m forecast_v2.cli backtest --models tide --set models.tide.max_steps=3000 --set backtest.test=[] --tag a3
+       python -m forecast_v2.cli backtest --models lgbm --set models.lgbm.rounds=400 --set backtest.test=[] --tag r400
        python -m forecast_v2.cli train-final --models lgbm
        python -m forecast_v2.cli train-far [--start YYYY-MM-DD]   # dự báo xa khi dữ liệu dừng trước start (mặc định hôm nay)
        python -m forecast_v2.cli tune [--trials 10] [--smoke]   # chạy lại = chạy tiếp study
-       python -m forecast_v2.cli calibrate --models lgbm,tide   # A5: hệ số khoảng tin cậy từ run backtest mới nhất
+       python -m forecast_v2.cli calibrate --models lgbm        # A5: hệ số khoảng tin cậy từ run backtest mới nhất
        python -m forecast_v2.cli report                         # A7: báo cáo tổng từ các run trong base.yaml (report)
        python -m forecast_v2.cli evaluate --artifact artifacts/lgbm/20261123-165545 [--snapshot YYYY-MM-DD]
                                                                 # chấm dự báo của artifact bằng số thật của snapshot
@@ -40,7 +40,7 @@ def main():
     p.add_argument('--smoke', action='store_true', help='backtest/tune: 20 CSYT, 2 chỉ tiêu, 1 gốc (backtest.smoke)')
     p.add_argument('--drop', default='', help='backtest: nhóm feature lgbm bỏ đi (holiday, weather, clim), ablation A2')
     p.add_argument('--set', action='append', default=[], metavar='KHÓA=GIÁ_TRỊ',
-                   help='backtest (kèm --tag): ghi đè khóa có sẵn trong config, vd. models.tide.max_steps=3000 hoặc '
+                   help='backtest (kèm --tag): ghi đè khóa có sẵn trong config, vd. models.lgbm.rounds=400 hoặc '
                         'backtest.test=[] (giá trị đọc như YAML)')
     p.add_argument('--tag', default='', help='backtest: hậu tố tên run; run có tag không bị calibrate/train-final chọn')
     p.add_argument('--trials', type=int, default=10, help='tune: số trial chạy thêm; 0 = chỉ in bảng hội tụ')

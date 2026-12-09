@@ -76,15 +76,16 @@ _busy = threading.Event()
 def _refresh():
     """Đọc DB và tính dự báo hôm nay (đã có thì bỏ qua: lần trước chỉ lỗi bước ghi), rồi ghi DB."""
     try:
-        if _state['day'] != date.today():
+        today = date.today()  # lấy một lần: lượt chạy qua nửa đêm vẫn là của ngày bắt đầu, ngày mới làm lại
+        if _state['day'] != today:
             t0 = time.perf_counter()
-            snap = extract.run(str(DATA / date.today().isoformat()), since=date.today().year - 2)
+            snap = extract.run(str(DATA / today.isoformat()), since=today.year - 2)
             t1 = time.perf_counter()
-            fc = production.forecast(production.model_dir(), snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
+            fc = production.forecast(production.model_dir(), snap, since=pd.Timestamp(today) - pd.Timedelta(days=730))
             # pandas chép sâu attrs ở mỗi phép cắt bảng; rows có ~10 nghìn mục nên mỗi request CSYT tốn thêm ~340 ms
             attrs, fc.attrs = fc.attrs, {}
             province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
-            _state.update(day=date.today(), fc=fc, attrs=attrs, pv=production.province(fc),
+            _state.update(day=today, fc=fc, attrs=attrs, pv=production.province(fc),
                           a91=production.a91(snap, province_of), error=None, unwritten=True)
             t2 = time.perf_counter()
             for old in DATA.iterdir():
@@ -248,8 +249,8 @@ def predict():
     """Cấp tỉnh: periods ngày đầu của cửa sổ dự báo (A91: periods tháng từ tháng này), tối đa bằng cửa sổ."""
     data = request.json or {}
     province, data_code, column = data.get('province'), data.get('data_code'), data.get('column')
-    periods = int(data.get('periods', 6))
     try:
+        periods = int(data.get('periods', 6))
         if not province or not data_code or not column:
             return jsonify({'error': 'Cần có province, data_code và column'}), 200
         s = _a91(province, column) if data_code == 'A91' else _province_daily(province, data_code, column)[['yhat']]
@@ -293,9 +294,8 @@ def predict_datamart():
 
 @app.route('/predict/ma_csyt', methods=['POST'])
 def predict_by_ma_csyt():
-    ma_tinh, ma_csyt, periods = _csyt_args(request.json or {})
     try:
-        _, result = _build_csyt_forecast(ma_tinh, ma_csyt, periods)
+        _, result = _build_csyt_forecast(*_csyt_args(request.json or {}))
         return jsonify({'message': 'Đã predict theo ma_csyt', **result})
     except Exception as e:
         logging.exception('predict/ma_csyt')
@@ -304,9 +304,8 @@ def predict_by_ma_csyt():
 
 @app.route('/predict/datamart_csyt', methods=['POST'])
 def predict_datamart_csyt():
-    ma_tinh, ma_csyt, periods = _csyt_args(request.json or {})
     try:
-        s, result = _build_csyt_forecast(ma_tinh, ma_csyt, periods)
+        s, result = _build_csyt_forecast(*_csyt_args(request.json or {}))
         inserted = production.write_db(s)  # 0 khi WRITE_DB tắt
         return jsonify({'message': f'Đã predict và lưu {inserted} dòng vào dtm_hoc_kcb_theo_ngay_predict',
                         **result, 'inserted': inserted})
@@ -318,8 +317,8 @@ def predict_datamart_csyt():
 @app.route('/predict/datamart_csyt_all', methods=['POST'])
 def predict_datamart_csyt_all():
     data = request.json or {}
-    periods = int(data.get('periods', 30))
     try:
+        periods = int(data.get('periods', 30))
         fc = current()['fc']
         if data.get('ma_tinh'):
             fc = fc[fc.ma_tinh == str(data['ma_tinh'])]

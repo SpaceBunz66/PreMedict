@@ -16,7 +16,7 @@ from forecast_v2 import metrics
 from forecast_v2.extract import ROOT
 from forecast_v2.models.lgbm import HOLIDAY, STATIC
 
-SERIES = {'lgbm': '#2a78d6', 'tide': '#eb6834', 'prophet_prod': '#1baf7a'}  # 3 màu đầu bảng dataviz: đạt mọi cặp
+SERIES = {'lgbm': '#2a78d6', 'prophet_prod': '#1baf7a'}  # màu của bảng dataviz: đạt mọi cặp
 INK, MUTED, GRID = '#0b0b0b', '#52514e', '#e6e5e0'
 
 
@@ -97,7 +97,7 @@ def tet_chart(e, cutoff, path):
 
 def run(cfg):
     r = cfg['report']
-    runs = [r['main'], *r['tide']]
+    runs = [r['main']]
     e = pd.concat([pd.read_parquet(ROOT / 'runs' / x / 'forecasts.parquet').assign(run=x) for x in runs],
                   ignore_index=True)
     e = e[(e.available_mask > 0) & e.q50.notna()]
@@ -168,8 +168,7 @@ def run(cfg):
         + (f'; bỏ {dropped.max()} điểm có model thiếu dự báo' if dropped.any() else '') + ').', '',
         doc('report_summary.md'),
         '## Bảng xếp hạng', '',
-        'Sắp theo WAPE validation (tiêu chí chọn model); test chỉ để báo cáo.'
-        + (' tide = cấu hình s2000 (A3).' if r['tide'] else '') + ' cover80 = tỉ lệ '
+        'Sắp theo WAPE validation (tiêu chí chọn model); test chỉ để báo cáo. cover80 = tỉ lệ '
         'y nằm trong [q10, q90], mục tiêu 0,80; "sau A5" = hệ số khoảng tin cậy fit trên validation rồi áp cho test.', '',
         table(board), '',
         '## So với ProphetProd (Wilcoxon ghép cặp theo chuỗi)', '',

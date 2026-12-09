@@ -1,5 +1,5 @@
 """Lịch VN (plan §5): âm lịch, ngày Tết, thứ Bảy làm bù là ngày làm việc, kỳ nghỉ, lễ theo tỉnh."""
-from datetime import date
+from datetime import date, timedelta
 
 import holidays
 import pandas as pd
@@ -30,6 +30,11 @@ def test_tet_and_leap_months():
 def test_csv_covers_holidays_library():
     lib = pd.DatetimeIndex(sorted(holidays.VN(years=range(2021, 2028))))
     assert lib.isin(cal.days_off(range(2021, 2028))).all()
+
+
+def test_csv_covers_next_120_days():
+    """Dự báo 30 ngày chạm năm sau từ khoảng 04/12, khi đó API ngừng làm mới: báo trước 4 tháng để kịp thêm lịch nghỉ."""
+    cal.days_off([(date.today() + timedelta(days=120)).year])
 
 
 def test_features():

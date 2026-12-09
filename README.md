@@ -115,12 +115,12 @@ python -m pip install -e .                 # cài gói forecast_v2 từ thư m�
 
 - Nếu PowerShell báo lỗi *running scripts is disabled* khi bật môi trường, chạy `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` một lần rồi bật lại.
 - Mỗi lần mở terminal mới, phải `cd` vào thư mục dự án và bật lại môi trường (dòng `Activate.ps1`). Mọi lệnh bên dưới đều chạy từ thư mục `forecast_v2/` với môi trường đã bật.
-- Bước cài mất vài phút vì `requirements-ml.txt` có cả `torch`, `neuralforecast` và `prophet`. Các gói này chỉ dùng cho các model so sánh trong báo cáo, nhưng test và backtest cần chúng.
+- Bước cài mất vài phút vì `requirements-ml.txt` có cả `prophet`. Gói này chỉ dùng cho model so sánh trong báo cáo, nhưng test và backtest cần nó.
 
 Kiểm tra cài đặt bằng cách chạy test. Lệnh này không cần DB, test kết nối DB sẽ tự bỏ qua nếu không vào được.
 
 ```powershell
-python -m pytest -q                        # ~4 phút; kết quả đúng: "76 passed" (hoặc vài "skipped" nếu không vào được DB)
+python -m pytest -q                        # ~20 giây; kết quả đúng: "77 passed" (hoặc vài "skipped" nếu không vào được DB)
 ```
 
 ## 3. Khai báo kết nối DB
@@ -248,7 +248,7 @@ Kết quả ghi ra `runs/predict_<ngày>/forecast.csv`, cùng dạng bảng `hoc
 - `train-far`: dự báo từ hôm nay khi dữ liệu DB dừng từ lâu.
 - `weather`: tải ERA5, chỉ dùng cho báo cáo.
 
-**Thêm ngày nghỉ mới:** sửa `calendar/vn_holidays.csv`, mỗi dòng là một khoảng ngày. Năm nào có thông báo nghỉ bù hay ngày lễ mới thì thêm dòng tương ứng. File hiện có tới hết 2027. Nếu dự báo rơi vào năm chưa có trong file, code dừng và báo `chưa có năm …`.
+**Thêm ngày nghỉ mới:** sửa `calendar/vn_holidays.csv`, mỗi dòng là một khoảng ngày. Năm nào có thông báo nghỉ bù hay ngày lễ mới thì thêm dòng tương ứng. File hiện có tới hết 2027. Nếu dự báo rơi vào năm chưa có trong file, code dừng và báo `chưa có năm …` (API ngừng làm mới từ khoảng 04/12 của năm trước đó). Từ 120 ngày trước năm chưa có lịch, test `test_csv_covers_next_120_days` báo lỗi để nhắc thêm lịch.
 
 ## 7. Cấu hình
 
@@ -274,7 +274,7 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | &nbsp;&nbsp;`retrain.py` | job train lại hằng tháng |
 | &nbsp;&nbsp;`ai_job.py` | job AI dự báo dịch bệnh 01:00 (gọi server AI bên ngoài, không dùng LightGBM) |
 | &nbsp;&nbsp;`cli.py` | điểm vào của mọi lệnh; mỗi bước một file: `extract`, `clean`, `quality`, `facilities`, `features`, `backtest`, `metrics`, `report`, `tune` |
-| &nbsp;&nbsp;`models/` | LightGBM; Prophet, TiDE và baseline chỉ để so sánh trong báo cáo |
+| &nbsp;&nbsp;`models/` | LightGBM; Prophet và baseline chỉ để so sánh trong báo cáo |
 | `configs/base.yaml` | toàn bộ tham số |
 | `calendar/vn_holidays.csv` | lịch nghỉ lễ Việt Nam |
 | `tests/` | test (`python -m pytest -q`) |
