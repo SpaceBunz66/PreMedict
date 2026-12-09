@@ -12,9 +12,12 @@ luồng nền khi sang ngày mới, trong lúc chờ vẫn trả bản cũ, xong
 của code cũ). Không có scheduler: request bất kỳ, kể cả probe /health của k8s, khởi động việc làm mới và job AI lúc
 01:00. Chạy 1 process (gunicorn -w 1) để chỉ giữ một bản dự báo.
 """
+import ctypes
+import gc
 import logging
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -101,6 +104,10 @@ def _refresh():
         _state.update(error=str(e), failed=time.time())
     finally:
         _busy.clear()
+        # glibc giữ lại bộ nhớ đã giải phóng nên RAM đỉnh tăng qua mỗi ngày (4,3 → 5,8 GB sau 9 lần): trả lại cho hệ điều hành
+        gc.collect()
+        if sys.platform == 'linux':
+            ctypes.CDLL('libc.so.6').malloc_trim(0)
 
 
 def _kick():

@@ -312,7 +312,7 @@ Một image (`Dockerfile`) chứa code `src/`, lịch `calendar/` và model `mod
 
 | Thành phần | Chạy khi nào | Bộ nhớ |
 |---|---|---|
-| Deployment `python-ai-predict`: API, dự báo hằng ngày, job AI 01:00 | liên tục, 1 replica (dự báo giữ trong bộ nhớ) | request 4Gi, limit 6Gi |
+| Deployment `python-ai-predict`: API, dự báo hằng ngày, job AI 01:00 | liên tục, 1 replica (dự báo giữ trong bộ nhớ) | request 5Gi, limit 6Gi |
 | CronJob `forecast-v2-retrain`: train lại model | 02:00 ngày 1 hằng tháng | request 10Gi, limit 12Gi |
 
 Service không tự hẹn giờ: probe `/health` của k8s là thứ khởi động việc làm mới mỗi ngày và job AI.
@@ -392,7 +392,8 @@ kubectl -n dms-pm1-v20 logs deploy/python-ai-predict --since=24h | Select-String
 | | 6 CPU | 0,5 CPU |
 |---|---|---|
 | Tính dự báo, 3.292 CSYT (không gồm đọc DB) | 53–60 s | 118 s |
-| RAM đỉnh | 4,5 GB | 4,5 GB |
+| RAM đỉnh, lần làm mới đầu tiên | 4,5 GB | 4,5 GB |
+| RAM đỉnh sau 9 lần làm mới trong cùng process, như pod chạy 9 ngày (đo 09/12/2026) | 4,9 GB | chưa đo |
 | 1 CSYT, đủ 20 chỉ tiêu (`/predict/ma_csyt`): trung vị / p95 | 14 / 16 ms | 15 / 52 ms |
 | 1 tỉnh, 1 chỉ tiêu (`/predict/daterange`): trung vị / p95 | 12 / 15 ms | 13 / 54 ms |
 | 1 tỉnh, đủ 23 chỉ tiêu: 23 request lần lượt | 289 ms | 478 ms |
@@ -491,9 +492,9 @@ curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: applica
 Jenkins chỉ thay image, không đổi cấu hình của deployment `python-ai-predict`, nên người quản lý cụm cần kiểm tra (`kubectl -n dms-pm1-v20 get deploy python-ai-predict -o yaml`):
 1. Có đủ biến `DB_*`, trỏ vào DB prod. Service không có giá trị mặc định. Số thật trên DB dev/test dừng ở 18/06/2026 (kiểm tra 07/12/2026): nối vào đó thì service chạy được nhưng chỉ ra dự báo 08/06–07/07/2026.
 2. Có `PREDICT_TOKEN` (job AI), cách đặt ở mục Bật ghi DB.
-3. Bộ nhớ: request 4Gi, limit 6Gi. Dự báo mỗi ngày đỉnh khoảng 4,5 GB (đo 08/12/2026); limit đang đặt cho service Prophet có thể thấp hơn.
+3. Bộ nhớ: request 5Gi, limit 6Gi. Dự báo mỗi ngày đỉnh khoảng 5 GB (đo 09/12/2026); limit đang đặt cho service Prophet có thể thấp hơn.
 4. Image để `WRITE_DB=0`. Khi đã được duyệt ghi DB thì bật bằng env của deployment (mục Bật ghi DB), không sửa `Dockerfile`. Chưa bật thì sau khi thay service, bảng dự báo CSYT và log job AI ngừng cập nhật.
-5. Có `readinessProbe` hoặc `livenessProbe` gọi `GET /health` (mẫu trong `k8s/api.yaml`). Không ai gọi `/health` hay API thì không có dự báo mới và không ghi DB.
+5. Có `readinessProbe` hoặc `livenessProbe` gọi `GET /health` (mẫu trong `k8s/api.yaml`), đặt `timeoutSeconds: 10` vì mặc định 1 giây là quá ngắn khi pod bận. Không ai gọi `/health` hay API thì không có dự báo mới và không ghi DB.
 
 ### Bật ghi DB
 
