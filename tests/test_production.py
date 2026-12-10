@@ -73,7 +73,8 @@ def test_model_csyt_without_usable_history(run, tmp_path):
 
 def test_model_csyt_without_recent_data_still_forecast(run, tmp_path):
     """CSYT của model mất số 28 ngày tới gốc (thường là lỗi nạp cả tỉnh): vẫn dự báo, tới khi job train lại bỏ khỏi
-    static.csv. CSYT ngoài model thì không (test_small_csyt_mean4_and_province)."""
+    static.csv, chỉ tiêu suy ra theo tỉ lệ của 28 ngày có số trước đó chứ không ra 0. CSYT ngoài model thì không
+    (test_small_csyt_mean4_and_province)."""
     fc, *_, snap = run
     raw = pd.read_parquet(snap / 'daily_2025.parquet')
     stopped = (raw.csyt_id == 'b') & (raw.time_id > int(f'{DAYS[-1] - pd.Timedelta(days=28):%Y%m%d}'))
@@ -82,6 +83,8 @@ def test_model_csyt_without_recent_data_still_forecast(run, tmp_path):
     out = production.forecast(snap.parent / 'model', tmp_path / snap.name)
     assert out.attrs['cutoff'] == fc.attrs['cutoff']  # b mất số trước gốc chứ gốc không lùi
     assert set(out.csyt_id) == {'a', 'b', 'c'} and (out[out.csyt_id == 'b'].q50 > 0).any()
+    b = out[out.csyt_id == 'b'].pivot(index='ds', columns='field', values='q50')
+    np.testing.assert_allclose(b.bhyt, b.tong / 2, rtol=1e-6)
 
 
 def test_cutoff_day_skips_partial_tail_but_not_holiday():

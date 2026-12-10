@@ -59,12 +59,12 @@ Service dừng ở bước ghi DB. Màn hình hiển thị là của hệ thốn
 | Trường hợp | Cách tính |
 |---|---|
 | 5 chỉ tiêu chính (`tong`, `luot_kham`, `ngoai_tru`, `noi_tru`, `cap_cuu`) của CSYT trong `model/static.csv` (2.791 CSYT), khi chỉ tiêu đó đủ lớn | LightGBM |
-| Các chỉ tiêu còn lại của những CSYT đó (BHYT, vào/ra viện, tai nạn…) | dự báo `tong` × tỉ lệ chỉ tiêu/`tong` trong 28 ngày gần nhất |
+| Các chỉ tiêu còn lại của những CSYT đó (BHYT, vào/ra viện, tai nạn…) | dự báo `tong` × tỉ lệ chỉ tiêu/`tong` trong 28 ngày có số gần nhất (bỏ qua ngày mất số). `luot_ra` luôn bằng `tong` trong DB nên dự báo cũng bằng; `luot_vao` khoảng 0,98 × `tong` |
 | CSYT nhỏ hoặc mới, ngoài `static.csv` (khoảng 500) | mean4: trung bình 4 ngày cùng thứ gần nhất |
 | Cấp tỉnh | tổng dự báo các CSYT trong tỉnh |
 | A91 (sốt xuất huyết, theo tháng) | trung bình cùng tháng của 3 năm trước |
 
-CSYT ngoài `static.csv` không có lượt khám nào trong 28 ngày tới gốc thì không có dự báo. CSYT trong `static.csv` mất số (thường do lỗi nạp dữ liệu cả tỉnh) vẫn được LightGBM dự báo theo mức trước đó, tới lần train lại kế tiếp; job train lại bỏ CSYT mất số quá 30 ngày.
+CSYT ngoài `static.csv` không có lượt khám nào trong 28 ngày tới gốc thì không có dự báo. CSYT trong `static.csv` mất số (thường do lỗi nạp dữ liệu cả tỉnh) vẫn được LightGBM dự báo theo mức trước đó, kể cả các chỉ tiêu suy ra, tới lần train lại kế tiếp; job train lại bỏ CSYT mất số quá 30 ngày.
 
 LightGBM nhìn vào các gợi ý (feature): số lượt những ngày gần đây, thứ trong tuần, lễ, Tết, âm lịch, cùng thời điểm năm trước, tuyến, hạng và vị trí CSYT. Model đoán "gấp mấy lần mức bình thường của CSYT" nên dùng chung được cho CSYT lớn và nhỏ.
 

@@ -53,7 +53,7 @@ def cutoff_day(daily, min_share):
 def forecast(model_dir, snap, since=None, min_share=0.85):
     """Dự báo horizon ngày sau gốc cho mọi CSYT có lượt khám trong 28 ngày tới gốc: CSYT trong static.csv bằng LightGBM,
     CSYT còn lại bằng mean4 (thay job dự báo mọi CSYT của prophet-api cũ). Chỉ tiêu model không dự báo (15/20 chỉ tiêu,
-    hoặc chỉ tiêu quá nhỏ ở CSYT đó) = dự báo tong × tỉ lệ chỉ tiêu/tong của 28 ngày tới gốc.
+    hoặc chỉ tiêu quá nhỏ ở CSYT đó) = dự báo tong × tỉ lệ chỉ tiêu/tong của 28 ngày có số gần nhất tới gốc.
     since: chỉ đọc dữ liệu từ ngày này (production: 2 năm, đủ cho mask và feature 365 ngày; RAM ~6 → ~2 GB).
 
     shortcut: tỉ lệ cố định 28 ngày, không theo thứ hay mùa; đủ cho chỉ tiêu nhỏ, đổi sang model riêng nếu frontend cần.
@@ -75,14 +75,18 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     fc[['csyt_id', 'field']] = fc.unique_id.str.split('|', expand=True)
     q = ['q10', 'q50', 'q90']
 
-    recent, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=27)))
-    recent = recent[recent.ds <= cutoff]
+    hist, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=364)))
+    hist = hist[hist.ds <= cutoff]
+    recent = hist[hist.ds > cutoff - pd.Timedelta(days=28)]
     # CSYT của model mất số 28 ngày vẫn dự báo theo mức trước đó: thường là lỗi nạp cả tỉnh, không phải đóng cửa (01/12/2026:
     # 166 CSYT tỉnh 44, 12 cùng mất số 26–30/10). Job train lại bỏ khỏi static.csv CSYT mất số quá 30 ngày.
     # Còn lượt khám mà model không dự báo: ~440 CSYT nhỏ (11% lượt, 30/10–26/11/2026) và CSYT của model bị fold bỏ
     small = recent[~recent.csyt_id.isin(fc.csyt_id) & recent.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
-    recent = recent[recent.csyt_id.isin(fc.csyt_id)]
-    s = recent.groupby('csyt_id')[PREDICT_FIELDS].sum()
+    # Tỉ lệ trên 28 ngày có số (tong > 0) gần nhất trong 365 ngày, không phải 28 ngày lịch: 28 ngày lịch cho tỉ lệ 0 khi CSYT
+    # mất số cả 28 ngày (01/12/2026: 166 CSYT trên có tong mà luot_vao = luot_ra = 0) và vọt khi chỉ còn vài ngày nạp dở
+    # (luot_vao/tong tới 113 lần). Thử luot_vao trên tong thật, 46 gốc 2025–2026: WAPE median 0,068 → 0,060, xấu nhất 0,54 → 0,22.
+    act = hist[hist.csyt_id.isin(fc.csyt_id) & (hist.tong > 0)].groupby('csyt_id').tail(28)  # hist đã xếp theo (csyt_id, ds)
+    s = act.groupby('csyt_id')[PREDICT_FIELDS].sum().reindex(pd.Index(fc.csyt_id.unique(), name='csyt_id'), fill_value=0)
     ratio = s.div(s.tong, axis=0).where(s.tong > 0).fillna(0).rename_axis(columns='field')
     ratio = ratio.stack(future_stack=True).rename('k')
     ratio = ratio.reset_index().merge(fc[['csyt_id', 'field']].drop_duplicates(), how='left', indicator=True)
