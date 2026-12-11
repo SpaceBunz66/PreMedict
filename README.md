@@ -411,7 +411,7 @@ Thời gian tính dự báo và RAM đo lại 11/12/2026, sau khi giảm RAM cho
 | Biến | Ý nghĩa |
 |---|---|
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | kết nối DB. Không có giá trị mặc định |
-| `WRITE_DB` | `1` mới ghi bảng dự báo CSYT và chạy job AI; mặc định `0` |
+| `WRITE_DB` | `1` mới ghi bảng dự báo CSYT và chạy job AI; mặc định `0`. Image build từ gốc nhánh GitLab đặt sẵn `1` (từ 1.4.6) |
 | `HOC_API_URL`, `PREDICT_API_URL` | job AI: API lấy ca bệnh và server AI. Image build từ gốc nhánh GitLab đã đặt sẵn |
 | `PREDICT_TOKEN` | token của server AI (bí mật): đặt trong env hoặc secret của deployment |
 | `SERVE_DATA_DIR` | nơi API để snapshot tạm |
@@ -486,7 +486,8 @@ Thử image trên máy trước khi push (trong thư mục này hoặc ở gốc
 
 ```powershell
 docker build -t forecast-v2:test .
-docker run --rm --env-file .env -p 5000:5000 forecast-v2:test
+# -e WRITE_DB=0: image build ở gốc bản clone GitLab bật sẵn ghi DB
+docker run --rm --env-file .env -e WRITE_DB=0 -p 5000:5000 forecast-v2:test
 # terminal khác: vài phút sau khi khởi động
 curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: application/json" -d '{\"ma_tinh\": \"01\", \"ma_csyt\": \"01009\", \"periods\": 7}'
 ```
@@ -497,18 +498,18 @@ Jenkins chỉ thay image, không đổi cấu hình của deployment `python-ai-
 1. Có đủ biến `DB_*`, trỏ vào DB prod. Service không có giá trị mặc định. Số thật trên DB dev/test dừng ở 18/06/2026 (kiểm tra 07/12/2026): nối vào đó thì service chạy được nhưng chỉ ra dự báo 08/06–07/07/2026.
 2. Có `PREDICT_TOKEN` (job AI), cách đặt ở mục Bật ghi DB.
 3. Bộ nhớ: limit 2Gi (mức tối đa của cụm). Mỗi ngày đỉnh khoảng 1,7 GB (giả lập 8 ngày trong container 2 GB, 11/12/2026): còn dư ~0,3 GB nên không đặt thấp hơn.
-4. Image để `WRITE_DB=0`. Khi đã được duyệt ghi DB thì bật bằng env của deployment (mục Bật ghi DB), không sửa `Dockerfile`. Chưa bật thì sau khi thay service, bảng dự báo CSYT và log job AI ngừng cập nhật.
+4. Image build từ gốc nhánh GitLab bật sẵn `WRITE_DB=1` (từ 1.4.6): pod lên là ghi bảng dự báo CSYT và chạy job AI, nên trước khi thay image phải chắc không còn service Prophet nào ghi cùng bảng. Deployment đặt `WRITE_DB=0` thì env đó thắng image, bảng dự báo CSYT và log job AI ngừng cập nhật.
 5. Có `readinessProbe` hoặc `livenessProbe` gọi `GET /health` (mẫu trong `k8s/api.yaml`), đặt `timeoutSeconds: 10` vì mặc định 1 giây là quá ngắn khi pod bận. Không ai gọi `/health` hay API thì không có dự báo mới và không ghi DB.
 
 ### Bật ghi DB
 
-`WRITE_DB` trong image luôn là `"0"`. Bật bằng env của deployment, không sửa `Dockerfile`:
+Image build từ gốc nhánh GitLab đặt sẵn `WRITE_DB=1` (từ 1.4.6); `forecast_v2/Dockerfile` (build trên máy dev) vẫn để `0`. Env của deployment thắng image:
 
 ```powershell
 # Token của server AI (lần đầu): để trong secret, không viết vào manifest hay code
 kubectl -n dms-pm1-v20 create secret generic python-ai-predict-ai --from-literal=PREDICT_TOKEN=<token>
 kubectl -n dms-pm1-v20 set env deployment/python-ai-predict --from=secret/python-ai-predict-ai
-# Bật ghi DB; tắt lại: WRITE_DB=0
+# Tắt ghi DB: WRITE_DB=0; bật lại: WRITE_DB=1
 kubectl -n dms-pm1-v20 set env deployment/python-ai-predict WRITE_DB=1
 ```
 
