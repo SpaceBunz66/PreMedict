@@ -414,7 +414,8 @@ Thời gian tính dự báo và RAM đo lại 11/12/2026, sau khi giảm RAM cho
 | `WRITE_DB` | `1` mới ghi bảng dự báo CSYT và chạy job AI; mặc định `0` |
 | `HOC_API_URL`, `PREDICT_API_URL` | job AI: API lấy ca bệnh và server AI. Image build từ gốc nhánh GitLab đã đặt sẵn |
 | `PREDICT_TOKEN` | token của server AI (bí mật): đặt trong env hoặc secret của deployment |
-| `MODEL_DIR`, `SERVE_DATA_DIR` | thư mục model (image: `/app/model`) và nơi API để snapshot tạm |
+| `SERVE_DATA_DIR` | nơi API để snapshot tạm |
+| `MODEL_DIR` | không dùng: model luôn ở `model/` (image: `/app/model`). Deployment `python-ai-predict` còn `MODEL_DIR=/app/models` và volume model của prophet-api cũ: service bỏ qua, gỡ khi tiện |
 | `MODEL_STORE` | volume chứa model do job train lại đưa vào (`/models`). Không đặt: chỉ dùng model trong image |
 
 ### Code nằm ở đâu

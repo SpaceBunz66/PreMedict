@@ -18,7 +18,8 @@ def test_model_dir_takes_latest_train_until(tmp_path, monkeypatch):
         return path
 
     image, store = model(tmp_path / 'model', '2026-11-23'), tmp_path / 'store'
-    monkeypatch.setenv('MODEL_DIR', str(image))
+    monkeypatch.setattr(production, 'MODEL', image)
+    monkeypatch.setenv('MODEL_DIR', str(tmp_path / 'prophet'))  # còn từ prophet-api cũ: bỏ qua
     monkeypatch.delenv('MODEL_STORE', raising=False)
     assert production.model_dir() == image
     monkeypatch.setenv('MODEL_STORE', str(store))
@@ -42,7 +43,7 @@ def setup(run, tmp_path, monkeypatch):  # noqa: F811
     st.to_parquet(snap / 'features_static.parquet', index=False)
     man = {'model': 'lgbm', 'csyt': 2, 'train_until': f'{DAYS[-1] - pd.Timedelta(days=40):%Y-%m-%d}'}
     (base / 'manifest.json').write_text(json.dumps(man), encoding='utf-8')
-    monkeypatch.setenv('MODEL_DIR', str(base))
+    monkeypatch.setattr(production, 'MODEL', base)
     monkeypatch.setenv('MODEL_STORE', str(store))
     monkeypatch.setattr(backtest, 'ROOT', tmp_path)
     monkeypatch.setattr(backtest, 'static_csv', lambda snap, cfg, out: static.join(report).to_csv(out / 'static.csv'))

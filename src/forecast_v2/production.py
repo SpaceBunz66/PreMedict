@@ -22,12 +22,15 @@ from forecast_v2.models import lgbm
 
 TABLE = 'hoc.dtm_hoc_kcb_theo_ngay_predict'
 BATCH = 700  # số CSYT mỗi lô của forecast: cả 2.800 CSYT một lần thì pod giới hạn 2 GB hết RAM
+# Model đóng trong image (/app/model). Không đọc env MODEL_DIR: deployment python-ai-predict còn MODEL_DIR=/app/models
+# của prophet-api cũ (volume model Prophet, không có manifest.json).
+MODEL = extract.ROOT / 'model'
 
 
 def model_dir():
-    """Model đang dùng: bản có train_until mới nhất trong số model đóng trong image (MODEL_DIR) và các bản job train lại
+    """Model đang dùng: bản có train_until mới nhất trong số model đóng trong image (MODEL) và các bản job train lại
     đã đưa vào volume MODEL_STORE/<giờ>/ (retrain.py). Quay lại bản trước: xóa thư mục mới nhất trong MODEL_STORE."""
-    dirs = [Path(os.environ.get('MODEL_DIR', 'model'))]
+    dirs = [MODEL]
     if store := os.environ.get('MODEL_STORE'):
         dirs += Path(store).glob('20*')
     return max(dirs, key=lambda d: (json.loads((d / 'manifest.json').read_text(encoding='utf-8'))['train_until'], d.name))

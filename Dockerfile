@@ -19,7 +19,6 @@ RUN mkdir -p data runs && chown -R appuser:appuser /app
 
 ENV PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1 \
-    MODEL_DIR=/app/model \
     TZ=Asia/Ho_Chi_Minh \
     WRITE_DB=0
 
