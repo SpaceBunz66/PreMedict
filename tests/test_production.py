@@ -71,6 +71,13 @@ def test_model_csyt_without_usable_history(run, tmp_path):
     pd.testing.assert_frame_equal(production.forecast(model, snap), fc)
 
 
+def test_batches_give_same_forecast(run, monkeypatch):
+    """Dự báo theo lô CSYT (RAM pod 2 GB) ra đúng như dự báo cả bảng một lần."""
+    fc, *_, snap = run
+    monkeypatch.setattr(production, 'BATCH', 1)
+    pd.testing.assert_frame_equal(production.forecast(snap.parent / 'model', snap), fc)
+
+
 def test_model_csyt_without_recent_data_still_forecast(run, tmp_path):
     """CSYT của model mất số 28 ngày tới gốc (thường là lỗi nạp cả tỉnh): vẫn dự báo, tới khi job train lại bỏ khỏi
     static.csv, chỉ tiêu suy ra theo tỉ lệ của 28 ngày có số trước đó chứ không ra 0. CSYT ngoài model thì không

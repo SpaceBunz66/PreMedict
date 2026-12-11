@@ -36,9 +36,10 @@ def masked_panel(daily, ids, end, cfg):
     return p
 
 
-def table(daily, report, static, weather, clim, cfg):
+def table(daily, report, static, weather, clim, cfg, after=None):
     """(bảng long, static theo unique_id, ngày cuối có dữ liệu). Bảng kéo dài tới ngày cuối + horizon: dòng tương lai
     có y NaN, mask 0. available_mask tính trên toàn bộ dữ liệu, chỉ đúng cho đánh giá; khi train dùng `fold`.
+    after: chỉ trả các dòng ds > after (production: đỡ RAM); mask vẫn tính trên toàn bộ daily nên các dòng đó không đổi.
     """
     c, fe, fields = cfg['clean'], cfg['features'], cfg['fields']['direct']
     radius = static.radius_km.rename_axis('csyt_id').reset_index()
@@ -51,6 +52,8 @@ def table(daily, report, static, weather, clim, cfg):
 
     last_day = clean.last_data_day(daily, c['last_day_min_share'])
     p = masked_panel(daily, ids, last_day, cfg)
+    if after is not None:
+        p = p[p.ds > after]
     cols = ['csyt_id', 'ds', *fields, *(f'mask_{f}' for f in fields)]
     future = pd.DataFrame({'csyt_id': np.repeat(ids.to_numpy(), fe['horizon']),
                            'ds': np.tile(pd.date_range(last_day + pd.Timedelta(days=1), periods=fe['horizon']), len(ids))})
@@ -71,11 +74,13 @@ def table(daily, report, static, weather, clim, cfg):
     for k in cov:
         g[k] = g[k].astype('category' if g[k].dtype == object else 'float32')
     use = report.loc[ids, [f'use_{f}' for f in fields]]
-    long = pd.concat([g.loc[g.csyt_id.isin(use.index[use[f'use_{f}']]), ['csyt_id', 'ds', f, f'mask_{f}', *cov]]
-                      .rename(columns={f: 'y', f'mask_{f}': 'available_mask'}).assign(field=f) for f in fields],
-                     ignore_index=True)
+    def block(f):  # unique_id: một chuỗi Python cho mỗi chuỗi (map), không cộng chuỗi từng dòng (~60 byte mỗi dòng)
+        b = g.loc[g.csyt_id.isin(use.index[use[f'use_{f}']]), ['csyt_id', 'ds', f, f'mask_{f}', *cov]]
+        uid = b.csyt_id.map({c: f'{c}|{f}' for c in b.csyt_id.unique()})
+        return b.rename(columns={f: 'y', f'mask_{f}': 'available_mask'}).assign(field=f, unique_id=uid)
+    long = pd.concat([block(f) for f in fields], ignore_index=True)
     long['available_mask'] = long.available_mask.eq(True).astype('float32')  # dòng tương lai: NaN -> 0
-    long.insert(0, 'unique_id', long.csyt_id + '|' + long.field)
+    long.insert(0, 'unique_id', long.pop('unique_id'))
 
     st = long[['unique_id', 'csyt_id', 'field']].drop_duplicates().join(
         static[['ma_tinh', 'latitude', 'longitude', 'tuyen', 'hang', 'strict']], on='csyt_id').reset_index(drop=True)
@@ -91,17 +96,32 @@ def fold(df, static, daily, cutoff, cfg):
     - static thêm log_scale (log1p trung bình y) và weekend_open (tỉ lệ T7/CN có tong > 0), trên 365 ngày tới cutoff.
     Bỏ chuỗi không có ngày dùng được nào tới cutoff. daily: mọi CSYT (xem masked_panel).
     """
-    df = df[df.ds <= cutoff + pd.Timedelta(days=cfg['features']['horizon'])].reset_index(drop=True)
+    # Chép bảng đúng một lần (take + đặt index, không reset_index): bảng long có thể lớn hơn 1 GB
+    df = df.take(np.flatnonzero(df.ds <= cutoff + pd.Timedelta(days=cfg['features']['horizon'])))
+    df.index = pd.RangeIndex(len(df))
     past = df.ds <= cutoff
     p = masked_panel(daily, df.csyt_id.unique(), cutoff, cfg)
-    m = pd.concat([p[['csyt_id', 'ds']].assign(field=f, m=p[f'mask_{f}']) for f in cfg['fields']['direct']])
-    new = df[['csyt_id', 'ds', 'field']].merge(m, on=['csyt_id', 'ds', 'field'], how='left').m.eq(True)
-    df.loc[past, 'available_mask'] = new[past].astype('float32')
+    # p: mỗi CSYT một khối ngày liên tục (build_panel), nên dòng của (csyt_id, ds) trong p tính thẳng từ ngày đầu khối.
+    # Thay merge trên 3 khóa chuỗi (+0,5 GB lúc dự báo mọi CSYT); ngoài khối (trước ngày đầu, CSYT không có trong p): False.
+    blk = p.groupby('csyt_id', sort=False).ds.agg(['min', 'size'])
+    blk['at'] = blk['size'].cumsum() - blk['size']
+    blk = blk.reindex(df.csyt_id)
+    k = (df.ds - blk['min'].to_numpy()).dt.days.to_numpy()
+    found = (k >= 0) & (k < blk['size'].to_numpy())
+    row = np.where(found, blk['at'].to_numpy() + k, 0).astype(np.int64)
+    new = np.zeros(len(df), bool)
+    for f in cfg['fields']['direct']:
+        sel = found & (df.field == f).to_numpy()
+        new[sel] = p[f'mask_{f}'].to_numpy()[row[sel]]
+    df.loc[past, 'available_mask'] = new[past.to_numpy()].astype('float32')
     df.loc[~past, [k for k in df if k.startswith('w_')]] = np.nan
 
-    seen = df[past].groupby('unique_id').available_mask.max() > 0
-    df = df[df.unique_id.isin(seen.index[seen])].reset_index(drop=True)
-    hist = df[(df.ds <= cutoff) & (df.ds > cutoff - pd.Timedelta(days=365)) & (df.available_mask > 0)]
+    seen = df.available_mask.where(past).groupby(df.unique_id).max() > 0
+    if not seen.all():
+        df = df.take(np.flatnonzero(df.unique_id.isin(seen.index[seen])))
+        df.index = pd.RangeIndex(len(df))
+    hist = df.loc[(df.ds <= cutoff) & (df.ds > cutoff - pd.Timedelta(days=365)) & (df.available_mask > 0),
+                  ['unique_id', 'csyt_id', 'field', 'ds', 'y']]
     st = static[static.unique_id.isin(seen.index[seen])].reset_index(drop=True)
     st['log_scale'] = st.unique_id.map(np.log1p(hist.groupby('unique_id').y.mean())).astype('float32')
     wk = hist[(hist.field == 'tong') & (hist.ds.dt.dayofweek >= 5)]

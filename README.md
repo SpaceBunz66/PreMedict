@@ -301,7 +301,7 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | API trả `không có lượt khám trong 28 ngày…` | CSYT ngừng gửi số, hoặc sai mã CSYT |
 | API trả `Không tồn tại ma_csyt=… trong ma_tinh=…` | dùng mã tỉnh cũ: đổi sang mã sau sáp nhập 07/2025 |
 | Log pod: `Gốc dự báo … cũ hơn 7 ngày` | DB đang nạp thiếu số liệu: báo bên quản lý dữ liệu |
-| Pod bị `OOMKilled` | bộ nhớ dưới 6Gi (service) hoặc 12Gi (job train lại) |
+| Pod bị `OOMKilled` | bộ nhớ dưới 2Gi (service) hoặc 12Gi (job train lại) |
 | Job train lại báo lỗi | đọc dòng cuối của log; model đang dùng vẫn giữ nguyên (mục 10) |
 
 ## 10. Deploy lên k8s
@@ -312,7 +312,7 @@ Một image (`Dockerfile`) chứa code `src/`, lịch `calendar/` và model `mod
 
 | Thành phần | Chạy khi nào | Bộ nhớ |
 |---|---|---|
-| Deployment `python-ai-predict`: API, dự báo hằng ngày, job AI 01:00 | liên tục, 1 replica (dự báo giữ trong bộ nhớ) | request 5Gi, limit 6Gi |
+| Deployment `python-ai-predict`: API, dự báo hằng ngày, job AI 01:00 | liên tục, 1 replica (dự báo giữ trong bộ nhớ) | request 2Gi, limit 2Gi |
 | CronJob `forecast-v2-retrain`: train lại model | 02:00 ngày 1 hằng tháng | request 10Gi, limit 12Gi |
 
 Service không tự hẹn giờ: probe `/health` của k8s là thứ khởi động việc làm mới mỗi ngày và job AI.
@@ -389,11 +389,14 @@ kubectl -n dms-pm1-v20 logs deploy/python-ai-predict --since=24h | Select-String
 
 Đo 08/12/2026 trên máy dev: chạy image trong container giới hạn 6 GB RAM, dữ liệu lấy từ snapshot 07/12 (không đọc, không ghi DB). Thời gian request đo qua HTTP trên cùng máy. 0,5 CPU là mức `requests` trong `k8s/api.yaml`, tức mức thấp nhất khi node bận.
 
+Thời gian tính dự báo và RAM đo lại 11/12/2026, sau khi giảm RAM cho pod giới hạn 2 GB, trong container giới hạn 2 GB. Lần làm mới gồm cả bước đọc DB: `extract.run` thật, với kết nối giả phát lại dữ liệu của snapshot 07/12 (CSV ~1,3 lần cỡ COPY thật), rồi tính dự báo và dựng dữ liệu ghi DB. Dự báo ra giống hệt bản trước khi giảm RAM.
+
 | | 6 CPU | 0,5 CPU |
 |---|---|---|
-| Tính dự báo, 3.292 CSYT (không gồm đọc DB) | 53–60 s | 118 s |
-| RAM đỉnh, lần làm mới đầu tiên | 4,5 GB | 4,5 GB |
-| RAM đỉnh sau 9 lần làm mới trong cùng process, như pod chạy 9 ngày (đo 09/12/2026) | 4,9 GB | chưa đo |
+| Tính dự báo, 3.292 CSYT (không gồm đọc DB) | 41–45 s | 106 s |
+| RAM đỉnh, lần làm mới đầu tiên (trước 11/12/2026: 4,5 GB) | 1,2 GB | 1,2 GB |
+| RAM đỉnh sau 8 lần làm mới trong cùng process, như pod chạy 8 ngày (trước 11/12/2026: 4,9 GB sau 9 lần) | 1,7 GB | chưa đo |
+| RAM giữa hai lần làm mới (dự báo giữ trong bộ nhớ) | 0,6 GB | chưa đo |
 | 1 CSYT, đủ 20 chỉ tiêu (`/predict/ma_csyt`): trung vị / p95 | 14 / 16 ms | 15 / 52 ms |
 | 1 tỉnh, 1 chỉ tiêu (`/predict/daterange`): trung vị / p95 | 12 / 15 ms | 13 / 54 ms |
 | 1 tỉnh, đủ 23 chỉ tiêu: 23 request lần lượt | 289 ms | 478 ms |
@@ -492,7 +495,7 @@ curl.exe -X POST http://localhost:5000/predict/ma_csyt -H "Content-Type: applica
 Jenkins chỉ thay image, không đổi cấu hình của deployment `python-ai-predict`, nên người quản lý cụm cần kiểm tra (`kubectl -n dms-pm1-v20 get deploy python-ai-predict -o yaml`):
 1. Có đủ biến `DB_*`, trỏ vào DB prod. Service không có giá trị mặc định. Số thật trên DB dev/test dừng ở 18/06/2026 (kiểm tra 07/12/2026): nối vào đó thì service chạy được nhưng chỉ ra dự báo 08/06–07/07/2026.
 2. Có `PREDICT_TOKEN` (job AI), cách đặt ở mục Bật ghi DB.
-3. Bộ nhớ: request 5Gi, limit 6Gi. Dự báo mỗi ngày đỉnh khoảng 5 GB (đo 09/12/2026); limit đang đặt cho service Prophet có thể thấp hơn.
+3. Bộ nhớ: limit 2Gi (mức tối đa của cụm). Mỗi ngày đỉnh khoảng 1,7 GB (giả lập 8 ngày trong container 2 GB, 11/12/2026): còn dư ~0,3 GB nên không đặt thấp hơn.
 4. Image để `WRITE_DB=0`. Khi đã được duyệt ghi DB thì bật bằng env của deployment (mục Bật ghi DB), không sửa `Dockerfile`. Chưa bật thì sau khi thay service, bảng dự báo CSYT và log job AI ngừng cập nhật.
 5. Có `readinessProbe` hoặc `livenessProbe` gọi `GET /health` (mẫu trong `k8s/api.yaml`), đặt `timeoutSeconds: 10` vì mặc định 1 giây là quá ngắn khi pod bận. Không ai gọi `/health` hay API thì không có dự báo mới và không ghi DB.
 

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pandas as pd
 import psycopg2
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / 'data'
@@ -80,6 +82,8 @@ def run(snapshot=None, since=None):
     sums = ', '.join(f'COALESCE(SUM({f}), 0) AS {f}' for f in PREDICT_FIELDS)
     # Cột nguồn kiểu numeric: float32 giữ chính xác số đếm tới 16 triệu và không làm tròn ngầm số lẻ.
     dtypes = {'ma_tinh': str, 'csyt_id': str, 'time_id': 'int32'} | {f: 'float32' for f in PREDICT_FIELDS}
+    schema = pa.schema([('ma_tinh', pa.string()), ('csyt_id', pa.string()), ('time_id', pa.int32()),
+                        *((f, pa.float32()) for f in PREDICT_FIELDS)])
     # DB prod: GROUP BY một năm mất ~5 phút (2023), năm 2025 lớn gấp ~6 lần nên 15 phút mặc định không đủ.
     with closing(connect(timeout_ms=3_600_000)) as conn, conn.cursor() as cur:
         cur.execute('SELECT min(time_id), max(time_id) FROM hoc.dtm_hoc_kcb_theo_ngay WHERE csyt_id IS NOT NULL')
@@ -87,7 +91,8 @@ def run(snapshot=None, since=None):
         for year in range(max(first // 10000, since or 0), last // 10000 + 1):
             # Logic gom theo ngày của get_datamart_by_csyt (read_pg.py:317-334), mở rộng cho mọi CSYT và giữ ma_tinh.
             # Không lọc time_id < hôm nay: clean.py tự cắt đoạn đệm 0. COPY không nhận tham số; year là int nên an toàn.
-            buf = io.StringIO()
+            # BytesIO: StringIO đọc lại thành 4 byte mỗi ký tự (một năm ~200 MB CSV: +0,4 GB ở pod giới hạn 2 GB)
+            buf = io.BytesIO()
             cur.copy_expert(f"""COPY (
                 SELECT ma_tinh, csyt_id, time_id, {sums}
                 FROM hoc.dtm_hoc_kcb_theo_ngay
@@ -95,9 +100,15 @@ def run(snapshot=None, since=None):
                 GROUP BY ma_tinh, csyt_id, time_id
             ) TO STDOUT WITH CSV HEADER""", buf)
             buf.seek(0)
-            df = pd.read_csv(buf, dtype=dtypes)
-            df.to_parquet(out / f'daily_{year}.parquet', index=False)
-            print(f'daily {year}: {len(df):,} dòng, {int((df[PREDICT_FIELDS] % 1 != 0).to_numpy().sum())} giá trị lẻ')
+            # Đọc, ghi từng đoạn: cả năm một DataFrame là ~3 triệu cặp chuỗi Python (+0,8 GB). Schema cố định: đoạn có cột
+            # toàn NULL không bị đoán sang kiểu khác.
+            n = odd = 0
+            with pq.ParquetWriter(out / f'daily_{year}.parquet', schema) as w:
+                for df in pd.read_csv(buf, dtype=dtypes, chunksize=500_000):
+                    w.write_table(pa.Table.from_pandas(df, schema=schema, preserve_index=False))
+                    n, odd = n + len(df), odd + int((df[PREDICT_FIELDS] % 1 != 0).to_numpy().sum())
+            del buf
+            print(f'daily {year}: {n:,} dòng, {odd} giá trị lẻ')
 
         # Không lấy email, điện thoại, người đại diện (plan §P0).
         cur.execute('SELECT ma_bv, ten_bv, ma_tinh, ma_xa, tuyen_bv, hang_bv, loai_bv, latitude, longitude '

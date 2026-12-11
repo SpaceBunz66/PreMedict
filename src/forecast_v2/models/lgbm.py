@@ -27,23 +27,28 @@ GROUPS = {'holiday': lambda k: k in HOLIDAY, 'weather': lambda k: k.startswith('
           'clim': lambda k: k.startswith('clim_')}
 
 
-def origin_features(df):
-    """Feature của mỗi dòng khi dòng đó là gốc t. df: sắp theo (unique_id, ds), mỗi chuỗi là lịch ngày liên tục."""
+def origin_features(df, rows=slice(None)):
+    """Feature của mỗi dòng khi dòng đó là gốc t. df: sắp theo (unique_id, ds), mỗi chuỗi là lịch ngày liên tục.
+    rows: vị trí các dòng trả về (design: chỉ các gốc). Tính trên cả chuỗi rồi lấy dòng ngay, giữ float64 tới cuối:
+    giá trị như khi trả mọi dòng mà không giữ ~40 cột float64 cho mọi dòng (dự báo: 1 dòng mỗi chuỗi thay vì 450)."""
     ym = df.y.where(df.available_mask > 0)
     g = ym.groupby(df.unique_id)
     codes = g.ngroup().to_numpy()
-    roll = lambda w, how, mp: rolling_within(ym, codes, w, how, mp)
-    level = roll(28, 'mean', 7).fillna(roll(365, 'mean', 1)).clip(lower=1)  # tháng bị mask cả tháng: lùi về 365 ngày
+    take = lambda s: s.to_numpy()[rows]
+    roll = lambda w, how, mp: take(rolling_within(ym, codes, w, how, mp))
+    m28 = roll(28, 'mean', 7)
+    level = np.clip(np.where(np.isnan(m28), roll(365, 'mean', 1), m28), 1, None)  # tháng bị mask cả tháng: lùi về 365 ngày
     f = {'level': level}
     for k in LAGS:
-        f[f'lag{k}'] = g.shift(k) / level
+        f[f'lag{k}'] = take(g.shift(k)) / level
     for w in WINDOWS:
         f[f'mean{w}'] = roll(w, 'mean', w // 2) / level
         f[f'median{w}'] = roll(w, 'median', w // 2) / level
         f[f'std{w}'] = roll(w, 'std', w // 2) / level
-    f['trend7_28'] = f['mean7'] / f['mean28']
-    f['days_since_nz'] = (df.ds - df.ds.where(df.y > 0).groupby(df.unique_id).ffill()).dt.days
-    f.update({k: df[k] for k in df if k.startswith('w_')})
+    with np.errstate(divide='ignore', invalid='ignore'):  # mean28 = 0: inf/NaN như phép chia của pandas, không cảnh báo
+        f['trend7_28'] = f['mean7'] / f['mean28']
+    f['days_since_nz'] = take((df.ds - df.ds.where(df.y > 0).groupby(df.unique_id).ffill()).dt.days)
+    f.update({k: take(df[k]) for k in df if k.startswith('w_')})
     return pd.DataFrame(f).astype('float32')
 
 
@@ -68,8 +73,7 @@ def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None):
     missing = [g for g in GROUPS if g not in drop and not any(map(GROUPS[g], df.columns))]
     if missing:  # vd. snapshot không chạy bước weather mà config lại cần khí tượng: không train thiếu feature âm thầm
         raise ValueError(f'Bảng feature không có cột nhóm {missing}: thêm vào features.drop hoặc chạy lại features')
-    df = df.sort_values(['unique_id', 'ds']).reset_index(drop=True)
-    of = origin_features(df)
+    df = df.sort_values(['unique_id', 'ds'], ignore_index=True)  # ignore_index: không chép bảng lần hai như reset_index
     off = df.groupby('unique_id').cumcount().to_numpy()  # vị trí trong chuỗi
     ym = df.y.where(df.available_mask > 0).to_numpy('float32')
     lag = (cutoff - df.ds).dt.days.to_numpy()
@@ -80,13 +84,15 @@ def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None):
         origins &= (lag == 0) | df.unique_id.isin(train_ids).to_numpy()
     origins = np.flatnonzero(origins)
     h = np.tile(np.arange(min_h, horizon + 1), len(origins))
-    i = np.repeat(origins, horizon - min_h + 1)
+    o = np.repeat(np.arange(len(origins)), horizon - min_h + 1)  # dòng của gốc trong of
+    i = origins[o]
     t = i + h  # mỗi chuỗi kéo dài tới cutoff + horizon (features.fold) nên đích luôn cùng chuỗi
     keep = (lag[i] == 0) | ((lag[t] >= 0) & (df.available_mask.to_numpy()[t] > 0))
-    i, t, h = i[keep], t[keep], h[keep]
+    i, t, h, o = i[keep], t[keep], h[keep], o[keep]
     assert (off[t] == off[i] + h).all(), 'ngày đích nằm ngoài chuỗi: fold phải kéo dài tới cutoff + horizon'
 
-    lv = of.level.to_numpy()[i]
+    of = origin_features(df, origins)
+    lv = of.level.to_numpy()[o]
     def back(k):  # y (mask = 1) cách ngày đích k ngày, chia level; k >= h nên luôn ở tại hoặc trước gốc
         j = t - k
         return np.where(off[t] >= k, ym[np.clip(j, 0, None)], np.nan) / lv
@@ -98,7 +104,7 @@ def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None):
     st = st.astype({k: 'float32' for k, d in st.dtypes.items() if d == 'float64'})
     # Thêm từng cột thay pd.concat: concat chép và gộp khối (+4 GB tạm ở 7 triệu dòng × 86 cột), làm backtest
     # snapshot prod hết RAM 15 GB. .array[...] lấy theo vị trí, giữ dtype (category), không căn theo index.
-    X = of[kept(of.columns.drop('level'))].iloc[i]
+    X = of[kept(of.columns.drop('level'))].iloc[o]
     X.index = pd.RangeIndex(len(X))
     for k in target:
         X[k] = df[k].array[t]

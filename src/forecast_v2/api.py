@@ -12,10 +12,16 @@ luồng nền khi sang ngày mới, trong lúc chờ vẫn trả bản cũ, xong
 của code cũ). Không có scheduler: request bất kỳ, kể cả probe /health của k8s, khởi động việc làm mới và job AI lúc
 01:00. Chạy 1 process (gunicorn -w 1) để chỉ giữ một bản dự báo.
 """
+import os
+
+# Pod giới hạn 2 GB: Arrow (đọc/ghi parquet) cấp phát bằng malloc của hệ thống thay vì mimalloc riêng, để pandas dùng lại
+# vùng Arrow vừa trả và malloc_trim cuối mỗi lượt trả được về hệ điều hành (giả lập 3 ngày: đỉnh 1,9 → 1,7 GB, RSS giữa
+# các lượt 1,0 → 0,5 GB). Arrow chọn pool một lần lúc nạp nên phải đặt trước mọi import kéo theo pyarrow (pandas).
+os.environ.setdefault('ARROW_DEFAULT_MEMORY_POOL', 'system')
+
 import ctypes
 import gc
 import logging
-import os
 import shutil
 import sys
 import tempfile

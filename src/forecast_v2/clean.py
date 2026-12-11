@@ -1,6 +1,9 @@
 """P1: làm sạch chuỗi ngày theo CSYT (plan §P1, "Làm sạch")."""
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 from pandas.api.indexers import BaseIndexer
 
 from forecast_v2.calendar_vn import days_off, in_tet_window
@@ -10,9 +13,8 @@ FIELDS = ['tong', 'luot_kham', 'ngoai_tru', 'noi_tru', 'cap_cuu', 'bhyt', 'luot_
 KEYS = ('ma_tinh', 'csyt_id', 'ds')
 
 
-def load_raw(snapshot_dir, fields=FIELDS, since=None):
-    """Dòng thô (ma_tinh, csyt_id, các chỉ tiêu, ds). since: chỉ lấy từ ngày này (production: đỡ RAM).
-    Lọc ngày ngay khi đọc parquet và đổi time_id bằng phép tính số: đọc cả snapshot prod qua chuỗi tốn ~4 GB RAM."""
+def _daily_files(snapshot_dir, since):
+    """(file daily_*.parquet, bộ lọc ngày pyarrow) của snapshot, chung cho load_raw và days_with_rows."""
     files = sorted(snapshot_dir.glob('daily_*.parquet'))
     if not files:
         raise FileNotFoundError(f'Không có daily_*.parquet trong {snapshot_dir}: chạy extract trước')
@@ -22,11 +24,33 @@ def load_raw(snapshot_dir, fields=FIELDS, since=None):
     extracted = pd.to_datetime(snapshot_dir.name, format='%Y-%m-%d', errors='coerce')
     if not pd.isna(extracted):
         keep.append(('time_id', '<', int(f'{extracted:%Y%m%d}')))
+    return files, keep
+
+
+def load_raw(snapshot_dir, fields=FIELDS, since=None, nonzero=False):
+    """Dòng thô (ma_tinh, csyt_id, các chỉ tiêu, ds). since: chỉ lấy từ ngày này (production: đỡ RAM).
+    Lọc ngày ngay khi đọc parquet và đổi time_id bằng phép tính số: đọc cả snapshot prod qua chuỗi tốn ~4 GB RAM.
+    nonzero: bỏ dòng mọi chỉ tiêu đều 0 (DB đệm 0 cho mọi CSYT mỗi ngày: ~78% số dòng). Làm sạch (build_panel) coi
+    dòng đó như ngày không có dòng nên kết quả không đổi; không dùng cho prophet_prod, quality (đếm cả dòng 0)."""
+    files, keep = _daily_files(snapshot_dir, since)
+    if nonzero:  # lọc trong pyarrow (OR của từng chỉ tiêu ≠ 0): dòng 0 không bị đổi sang pandas
+        keep = [keep + [(f, '!=', 0)] for f in fields]
     raw = pd.concat([pd.read_parquet(f, columns=['ma_tinh', 'csyt_id', 'time_id', *fields], filters=keep) for f in files],
                     ignore_index=True)
     t = raw.pop('time_id')
     raw['ds'] = pd.to_datetime(pd.DataFrame({'year': t // 10000, 'month': t // 100 % 100, 'day': t % 100}))
     return raw
+
+
+def days_with_rows(snapshot_dir, until, since=None):
+    """Số ngày có dòng (kể cả dòng toàn 0) của mỗi CSYT tới until, như merge_provinces(load_raw(...)) rồi đếm theo
+    csyt_id. Đếm trong pyarrow: load_raw đổi ~6 triệu mã CSYT, mã tỉnh sang chuỗi Python (+0,5 GB RAM ở production)."""
+    files, keep = _daily_files(snapshot_dir, since)
+    keep = keep + [('time_id', '<=', int(f'{pd.Timestamp(until):%Y%m%d}'))]
+    t = pa.concat_tables([pq.read_table(f, columns=['csyt_id', 'time_id'], filters=keep) for f in files],
+                         promote_options='permissive')  # như pd.concat của load_raw: file khác kiểu cột vẫn ghép
+    n = t.filter(pc.is_valid(t['csyt_id'])).group_by('csyt_id').aggregate([('time_id', 'count_distinct')]).to_pandas()
+    return n.set_index('csyt_id').time_id_count_distinct.rename('rows')
 
 
 def merge_provinces(raw):

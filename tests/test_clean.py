@@ -62,6 +62,19 @@ def test_load_raw_drops_before_2021_and_extract_day_and_after(tmp_path):
     assert len(clean.load_raw(tmp_path / 'devtest')) == 4  # tên không phải ngày: giữ nguyên
 
 
+def test_load_raw_nonzero_and_days_with_rows(tmp_path):
+    """Production bỏ dòng toàn 0 khi đọc và đếm ngày trong pyarrow: phải khớp đọc đủ rồi lọc, đếm bằng pandas."""
+    raw = pd.DataFrame({'ma_tinh': ['01', '01', '02', '01', '01'], 'csyt_id': ['a', 'a', 'a', 'b', 'b'],
+                        'time_id': [20251120, 20251121, 20251121, 20251121, 20251122], **{f: 0.0 for f in clean.FIELDS}})
+    raw.loc[[1, 4], 'noi_tru'] = 3.0
+    (tmp_path / 's').mkdir()
+    raw.to_parquet(tmp_path / 's' / 'daily_2025.parquet')
+    full = clean.load_raw(tmp_path / 's')
+    pd.testing.assert_frame_equal(clean.load_raw(tmp_path / 's', nonzero=True),
+                                  full[full[clean.FIELDS].ne(0).any(axis=1)].reset_index(drop=True))
+    assert clean.days_with_rows(tmp_path / 's', '2025-11-21').to_dict() == {'a': 2, 'b': 1}  # a: 2 tỉnh cùng ngày
+
+
 def test_etl_holes_mask_province_gap_but_not_tet():
     days = pd.date_range('2025-01-01', '2025-06-30')
     raw = pd.concat([pd.DataFrame({'ma_tinh': t, 'csyt_id': f'{t}-{i}', 'ds': days, 'tong': 10.0})

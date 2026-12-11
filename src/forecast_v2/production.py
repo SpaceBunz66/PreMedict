@@ -21,6 +21,7 @@ from forecast_v2.extract import PREDICT_FIELDS
 from forecast_v2.models import lgbm
 
 TABLE = 'hoc.dtm_hoc_kcb_theo_ngay_predict'
+BATCH = 700  # số CSYT mỗi lô của forecast: cả 2.800 CSYT một lần thì pod giới hạn 2 GB hết RAM
 
 
 def model_dir():
@@ -60,22 +61,36 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     """
     cfg, static, man = load_model(model_dir)
     use = static[[f'use_{f}' for f in cfg['fields']['direct']]]
-    daily, _ = clean.merge_provinces(clean.load_raw(snap, since=since))
+    # Pod giới hạn 2 GB: bỏ dòng toàn 0 khi đọc (nonzero) và xóa bảng trung gian ngay khi dùng xong (del)
+    daily, _ = clean.merge_provinces(clean.load_raw(snap, since=since, nonzero=True))
     cutoff = cutoff_day(daily, min_share)
     if cutoff < pd.Timestamp.today().normalize() - pd.Timedelta(days=7):  # bình thường DB trễ ~2–4 ngày
         # Giữ gốc cũ (dự báo từ ngày chỉ 9–46% CSYT có số như 28/09–16/10/2026 còn tệ hơn) nhưng phải báo ra log
         logging.warning(f'Gốc dự báo {cutoff:%d/%m/%Y} cũ hơn 7 ngày: DB đang nạp thiếu, phần đầu dự báo là ngày đã qua')
-    long, st, _ = features.table(daily, use, static, None, None, cfg)
-    # Feature tại gốc chỉ cần 450 ngày (rolling 365, cùng kỳ năm trước ≤ 384 ngày quanh Tết); mọi CSYT: RAM 5,4 → 4,2 GB
-    long = long[long.ds > cutoff - pd.Timedelta(days=450)]
-    df, fs = features.fold(long, st, daily, cutoff, cfg)
-    fc = lgbm.predict(model_dir, df, fs, cutoff, cfg)
+    # Số ngày có dòng tới gốc, kể cả dòng toàn 0 (train_info.rows của API cũ). Đếm ngay đây, lúc chưa dựng bảng feature:
+    # đếm 6,5 triệu cặp (CSYT, ngày) tốn ~0,3 GB tạm thời, ở cuối hàm thì chồng lên lúc RAM cao nhất.
+    rows = clean.days_with_rows(snap, cutoff, since).to_dict()
+    # Theo lô BATCH CSYT: mỗi CSYT dự báo độc lập (tháng gãy ETL, lỗ nạp theo tỉnh vẫn xét trên daily của mọi CSYT).
+    # Feature tại gốc chỉ cần 450 ngày (rolling 365, cùng kỳ năm trước ≤ 384 ngày quanh Tết).
+    parts = []
+    for i in range(0, len(static), BATCH):
+        long, st, _ = features.table(daily, use, static.iloc[i:i + BATCH], None, None, cfg,
+                                     after=cutoff - pd.Timedelta(days=450))
+        df, fs = features.fold(long, st, daily, cutoff, cfg)
+        del long
+        parts.append(lgbm.predict(model_dir, df, fs, cutoff, cfg))
+        del df
+    fc = pd.concat(parts, ignore_index=True)
+    del daily, parts
     fc = metrics.calibrate(fc.assign(model='lgbm', h=(fc.ds - cutoff).dt.days),
                            pd.read_csv(model_dir / 'interval_factors_lgbm.csv', index_col=[0, 1]))
-    fc[['csyt_id', 'field']] = fc.unique_id.str.split('|', expand=True)
+    # Tách một lần mỗi chuỗi, không mỗi dòng: các dòng dùng chung một đối tượng chuỗi (fc nằm trong RAM pod cả ngày)
+    uid = fc.unique_id.unique()
+    split = pd.DataFrame(pd.Series(uid).str.split('|', expand=True).to_numpy(), index=uid)
+    fc[['csyt_id', 'field']] = split.reindex(fc.unique_id).to_numpy()
     q = ['q10', 'q50', 'q90']
 
-    hist, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=364)))
+    hist, _ = clean.merge_provinces(clean.load_raw(snap, PREDICT_FIELDS, since=cutoff - pd.Timedelta(days=364), nonzero=True))
     hist = hist[hist.ds <= cutoff]
     recent = hist[hist.ds > cutoff - pd.Timedelta(days=28)]
     # CSYT của model mất số 28 ngày vẫn dự báo theo mức trước đó: thường là lỗi nạp cả tỉnh, không phải đóng cửa (01/12/2026:
@@ -99,8 +114,7 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     missing = set(static.index) - set(out.csyt_id)
     if missing:  # CSYT ngừng gửi số: fold bỏ chuỗi, 28 ngày cuối cũng không có lượt khám
         logging.info(f'{len(missing)} CSYT của model không có lượt khám trong 28 ngày tới gốc: {sorted(missing)[:20]}')
-    # rows: số ngày có số tới gốc (train_info.rows của API cũ); model: manifest của model đang chạy
-    out.attrs.update(cutoff=cutoff, rows=daily[daily.ds <= cutoff].groupby('csyt_id').size().to_dict(), model=man)
+    out.attrs.update(cutoff=cutoff, rows=rows, model=man)
     return out
 
 
