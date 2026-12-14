@@ -13,18 +13,23 @@
        python -m forecast_v2.cli predict --artifact model [--snapshot YYYY-MM-DD]   # production: extract 2 năm gần
                                   # nhất (không có --snapshot), dự báo bằng model có sẵn -> runs/predict_<snapshot>/;
                                   # ghi DB chỉ khi WRITE_DB=1
-       python -m forecast_v2.cli retrain [--snapshot YYYY-MM-DD]   # job hằng tháng: extract -> train, chỉ thay model khi
-                                  # thi thử không kém model đang dùng (retrain.py)"""
+       python -m forecast_v2.cli retrain [--snapshot YYYY-MM-DD]   # job hằng tháng: extract -> chấm lại tháng vừa qua
+                                  # -> refit model đang dùng bằng 30 ngày mới (retrain.py)"""
 import argparse
 import importlib
+import os
 import sys
 from datetime import date
 
-import pandas as pd
-import yaml
+# Như api.py: Arrow cấp phát bằng malloc hệ thống để release_memory trả được về hệ điều hành (job retrain chạy trong pod
+# 2 GB); phải đặt trước khi import pandas
+os.environ.setdefault('ARROW_DEFAULT_MEMORY_POOL', 'system')
 
-from forecast_v2 import backtest, extract
-from forecast_v2.extract import DATA_DIR, ROOT
+import pandas as pd  # noqa: E402
+import yaml  # noqa: E402
+
+from forecast_v2 import backtest, extract  # noqa: E402
+from forecast_v2.extract import DATA_DIR, ROOT  # noqa: E402
 
 
 def main():
@@ -62,7 +67,7 @@ def main():
     if args.command == 'predict':
         from forecast_v2 import production  # lightgbm: chỉ import khi cần
         snap = DATA_DIR / args.snapshot if args.snapshot else extract.run(since=date.today().year - 2)
-        fc = production.forecast(ROOT / args.artifact, snap, since=pd.Timestamp.today() - pd.Timedelta(days=730))
+        fc = production.forecast(ROOT / args.artifact, snap, since=pd.Timestamp.today() - pd.Timedelta(days=production.SINCE_DAYS))
         out = ROOT / 'runs' / f'predict_{snap.name}'
         out.mkdir(parents=True, exist_ok=True)
         production.wide(fc).to_csv(out / 'forecast.csv', index=False)

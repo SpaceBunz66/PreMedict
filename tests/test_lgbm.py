@@ -39,6 +39,29 @@ def test_train_ids_limit_training_not_prediction():
     assert set(keys.unique_id[train]) == {ids[0]} and pred.sum() == len(ids) * H
 
 
+def test_new_days_keep_only_recent_targets():
+    _, df, st, _ = build(False)
+    *_, train, pred, keys = lgbm.design(df, st, CUT, H, 2)
+    *_, new_train, new_pred, new_keys = lgbm.design(df, st, CUT, H, 2, new_days=10)
+    recent = keys[train][keys.ds[train] > CUT - pd.Timedelta(days=10)]  # sai điều kiện: refit dựng mẫu 450 ngày, hết RAM
+    pd.testing.assert_frame_equal(new_keys[new_train].reset_index(drop=True), recent.reset_index(drop=True))
+    pd.testing.assert_frame_equal(new_keys[new_pred].reset_index(drop=True), keys[pred].reset_index(drop=True))
+
+
+def test_refit_keeps_category_codes(tmp_path, monkeypatch):
+    _, df, st, _ = build(False)
+    lgbm.forecast(df, st, CUT, FAST, save_to=tmp_path)
+    out = tmp_path / 'refit'
+    out.mkdir()
+    monkeypatch.setattr(lgbm, 'REFIT_DECAY', 1.0)  # lá giữ nguyên: model sau refit phải dự báo y hệt model cũ
+    one = df[df.unique_id == 'a|tong']  # tháng chỉ có một chuỗi: thiếu category (field, CSYT) của các chuỗi khác
+    assert lgbm.update(tmp_path, one, st, CUT, FAST, 30, out) > 0
+    pd.testing.assert_frame_equal(lgbm.predict(out, df, st, CUT, FAST), lgbm.predict(tmp_path, df, st, CUT, FAST))
+    for k in ('q10', 'q50', 'q90'):  # model refit lưu danh mục của dữ liệu đem refit: phải trùng danh mục lúc train
+        old, new = (lgbm.lgb.Booster(model_file=str(d / f'lgbm_{k}.txt')).pandas_categorical for d in (tmp_path, out))
+        assert new == old
+
+
 def test_forecast_ignores_data_after_cutoff():
     out = []
     for perturb in (False, True):

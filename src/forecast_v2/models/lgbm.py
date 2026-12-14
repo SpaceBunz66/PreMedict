@@ -14,6 +14,7 @@ from tqdm import tqdm
 
 from forecast_v2.calendar_vn import tet_days
 from forecast_v2.clean import rolling_within
+from forecast_v2.perf import release_memory
 
 LAGS = [0, 1, 2, 3, 4, 5, 6, 13, 20, 27]
 WINDOWS = [7, 14, 28, 56]
@@ -25,6 +26,7 @@ HOLIDAY = ['is_holiday', 'is_lam_bu', 'is_day_off', 'holiday_type', 'break_len',
            'is_ram', 'school_break', 'regional_holiday']
 GROUPS = {'holiday': lambda k: k in HOLIDAY, 'weather': lambda k: k.startswith('w_'),  # production bỏ (base.yaml drop)
           'clim': lambda k: k.startswith('clim_')}
+REFIT_DECAY = 0.9  # refit hằng tháng; thử 10 tháng 2026: 0,7 kém hơn (docs/cap_nhat_model_hang_thang.md)
 
 
 def origin_features(df, rows=slice(None)):
@@ -63,11 +65,12 @@ def last_year_shift(df):
     return np.where(near, gap, 364)
 
 
-def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None):
+def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None, new_days=None):
     """(X, y/level, level, mẫu train, mẫu dự báo). Gốc train: cutoff − step·k (k ≥ 1) với đích ≤ cutoff, mask đích = 1;
     gốc dự báo: cutoff, h = min_h..horizon (min_h > 1: dự báo xa khi dữ liệu dừng trước ngày cần dự báo).
     drop: tên nhóm trong GROUPS (bỏ holiday thì last_year lùi đúng 364 ngày).
-    train_ids: chỉ các chuỗi này có gốc train (None: mọi chuỗi); chuỗi khác chỉ có gốc dự báo."""
+    train_ids: chỉ các chuỗi này có gốc train (None: mọi chuỗi); chuỗi khác chỉ có gốc dự báo.
+    new_days: chỉ mẫu train có đích trong new_days ngày cuối tới cutoff (cập nhật hằng tháng, update)."""
     if set(drop) - set(GROUPS):
         raise ValueError(f'Nhóm feature không có: {sorted(set(drop) - set(GROUPS))}; có: {sorted(GROUPS)}')
     missing = [g for g in GROUPS if g not in drop and not any(map(GROUPS[g], df.columns))]
@@ -82,12 +85,17 @@ def design(df, static, cutoff, horizon, step, drop=(), min_h=1, train_ids=None):
     origins = (lag >= 0) & (lag % step == 0) & (off >= max(28, min_h))
     if train_ids is not None:
         origins &= (lag == 0) | df.unique_id.isin(train_ids).to_numpy()
+    if new_days is not None:
+        origins &= lag < new_days + horizon  # gốc xa hơn không có đích nào trong new_days ngày cuối
     origins = np.flatnonzero(origins)
     h = np.tile(np.arange(min_h, horizon + 1), len(origins))
     o = np.repeat(np.arange(len(origins)), horizon - min_h + 1)  # dòng của gốc trong of
     i = origins[o]
     t = i + h  # mỗi chuỗi kéo dài tới cutoff + horizon (features.fold) nên đích luôn cùng chuỗi
-    keep = (lag[i] == 0) | ((lag[t] >= 0) & (df.available_mask.to_numpy()[t] > 0))
+    keep = (lag[t] >= 0) & (df.available_mask.to_numpy()[t] > 0)
+    if new_days is not None:
+        keep &= lag[t] < new_days
+    keep |= lag[i] == 0
     i, t, h, o = i[keep], t[keep], h[keep], o[keep]
     assert (off[t] == off[i] + h).all(), 'ngày đích nằm ngoài chuỗi: fold phải kéo dài tới cutoff + horizon'
 
@@ -169,3 +177,25 @@ def predict(model_dir, df, static, cutoff, cfg):
                                      cfg['features'].get('drop', ()), train_ids=[])
     models = {k: lgb.Booster(model_file=str(model_dir / f'lgbm_{k}.txt')) for k in ('q10', 'q50', 'q90')}
     return _quantiles(models, X[pred], lv[pred], keys[pred], validate_features=True)  # sai thứ tự/tên cột: báo lỗi
+
+
+def update(model_dir, df, static, cutoff, cfg, new_days, save_to):
+    """Refit 3 model đã lưu bằng các mẫu có đích trong new_days ngày cuối tới cutoff, ghi vào save_to; trả số mẫu.
+    Refit giữ nguyên cây, lá = REFIT_DECAY × cũ + phần còn lại × theo dữ liệu mới: train lại từ đầu cần ~8 GB, pod có 2 GB
+    (job hằng tháng retrain.py; docs/cap_nhat_model_hang_thang.md: train tiếp bằng init_model làm model hỏng dần)."""
+    c = cfg['models']['lgbm']
+    X, y, lv, train, _, _ = design(df, static, cutoff, cfg['features']['horizon'], c['origin_step'],
+                                   cfg['features'].get('drop', ()), cfg['features'].get('min_h', 1),
+                                   static.unique_id[static.strict], new_days)
+    X, y, lv = X[train], y[train], lv[train]
+    if not len(X):
+        raise ValueError(f'Không có mẫu nào có đích trong {new_days} ngày tới {cutoff:%d/%m/%Y} để refit')
+    release_memory()
+    for k in ('q10', 'q50', 'q90'):
+        old = lgb.Booster(model_file=str(model_dir / f'lgbm_{k}.txt'))
+        for col, levels in zip([n for n in X if X[n].dtype == 'category'], old.pandas_categorical):
+            X[col] = X[col].cat.set_categories(levels)  # mã category như lúc train: lệch thì cây cũ đọc sai mà không báo lỗi
+        old.refit(X, y, decay_rate=REFIT_DECAY, weight=lv).save_model(save_to / f'lgbm_{k}.txt')
+        del old
+        release_memory()  # đỉnh trong container 2 GB: 1,71 → 1,53 GB
+    return len(X)

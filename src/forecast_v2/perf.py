@@ -1,5 +1,6 @@
 """Đo hiệu năng (docs/plan_hieu_nang.md P0): RAM đỉnh của process, dùng cho log API và scripts/profile_refresh.py."""
 import ctypes
+import gc
 import sys
 
 
@@ -20,3 +21,10 @@ def peak_rss_gb():
     if not k32.K32GetProcessMemoryInfo(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(c), c.cb):
         raise ctypes.WinError()
     return c.PeakWorkingSetSize / 2**30
+
+
+def release_memory():
+    """Trả bộ nhớ đã giải phóng cho hệ điều hành: glibc giữ lại nên RAM đỉnh tăng dần qua mỗi lượt (pod Linux)."""
+    gc.collect()
+    if sys.platform == 'linux':
+        ctypes.CDLL('libc.so.6').malloc_trim(0)

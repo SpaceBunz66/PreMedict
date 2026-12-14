@@ -2,7 +2,7 @@
 
 Service dự báo số lượt khám chữa bệnh 30 ngày tới cho từng cơ sở y tế (CSYT) bằng model **LightGBM**. Dự án gồm:
 - **Service** (API Flask, chạy trên k8s): mỗi ngày tự đọc DB, dự báo cho mọi CSYT, trả qua API và ghi vào bảng dự báo.
-- **Job train lại** đầu mỗi tháng: chỉ thay model khi model mới không kém model đang dùng.
+- **Job cập nhật model** đầu mỗi tháng: refit model đang dùng bằng 30 ngày số mới (pod 2 GB không đủ để train lại từ đầu) và chấm lại tháng vừa qua; điểm và cảnh báo xem ở `GET /model`.
 - **Công cụ phát triển:** lấy dữ liệu, làm sạch, train, chấm điểm và so sánh model.
 
 Mỗi dự báo gồm 3 con số: `q50` là con số chính; `q10` và `q90` là cận dưới và cận trên, khoảng giữa chứa số thật khoảng 80% số lần.
@@ -64,7 +64,7 @@ Service dừng ở bước ghi DB. Màn hình hiển thị là của hệ thốn
 | Cấp tỉnh | tổng dự báo các CSYT trong tỉnh |
 | A91 (sốt xuất huyết, theo tháng) | trung bình cùng tháng của 3 năm trước |
 
-CSYT ngoài `static.csv` không có lượt khám nào trong 28 ngày tới gốc thì không có dự báo. CSYT trong `static.csv` mất số (thường do lỗi nạp dữ liệu cả tỉnh) vẫn được LightGBM dự báo theo mức trước đó, kể cả các chỉ tiêu suy ra, tới lần train lại kế tiếp; job train lại bỏ CSYT mất số quá 30 ngày.
+CSYT ngoài `static.csv` không có lượt khám nào trong 28 ngày tới gốc thì không có dự báo. CSYT trong `static.csv` mất số (thường do lỗi nạp dữ liệu cả tỉnh) vẫn được LightGBM dự báo theo mức trước đó, kể cả các chỉ tiêu suy ra, tới lần train lại từ đầu kế tiếp (làm tay), lần đó bỏ CSYT mất số quá 30 ngày. Job cập nhật hằng tháng giữ nguyên `static.csv`.
 
 LightGBM nhìn vào các gợi ý (feature): số lượt những ngày gần đây, thứ trong tuần, lễ, Tết, âm lịch, cùng thời điểm năm trước, tuyến, hạng và vị trí CSYT. Model đoán "gấp mấy lần mức bình thường của CSYT" nên dùng chung được cho CSYT lớn và nhỏ.
 
@@ -76,7 +76,7 @@ lấy DB    chọn CSYT  thông tin    tạo        chấm       chỉnh       t
           để học     CSYT         feature    model      khoảng      toàn bộ dữ liệu
 ```
 
-Job hằng tháng tự chạy các bước này, riêng backtest và calibrate được thay bằng một vòng thi thử với model đang dùng (mục 10, Train lại hằng tháng). Chạy tay từng bước: mục 4.
+Job hằng tháng không chạy lại các bước này: nó chỉ refit model đang dùng bằng 30 ngày số mới (mục 10, Cập nhật model hằng tháng). Train lại từ đầu thì chạy tay từng bước: mục 4.
 
 ## Thuật ngữ
 
@@ -231,7 +231,7 @@ python -m forecast_v2.cli evaluate --artifact artifacts/lgbm/<giờ> --snapshot 
 
 Kết quả ghi ra `artifacts/lgbm/<giờ>/eval_<ngày>.md`. Lưu ý: DB thường trễ khoảng 2–3 ngày, nên vài ngày cuối của snapshot có thể chưa nạp đủ và làm điểm của mấy ngày đó xấu đi.
 
-**Train lại định kỳ:** job k8s tự chạy 02:00 ngày 1 hằng tháng (mục 10, Train lại hằng tháng). Muốn chạy tay trên máy dev: `python -m forecast_v2.cli retrain`; máy dev không có `MODEL_STORE` nên model mới chỉ nằm trong `artifacts/lgbm/`, đưa lên production theo mục 10.
+**Cập nhật hằng tháng:** job k8s tự refit 02:00 ngày 1 hằng tháng (mục 10, Cập nhật model hằng tháng). Muốn chạy tay trên máy dev: `python -m forecast_v2.cli retrain`; máy dev không có `MODEL_STORE` nên model mới chỉ nằm trong `artifacts/lgbm/`.
 
 **Dự báo bằng model có sẵn** (như production, không train lại):
 
@@ -271,7 +271,7 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | `src/forecast_v2/` | toàn bộ code, các file chính: |
 | &nbsp;&nbsp;`api.py` | API Flask và job làm mới dự báo hằng ngày |
 | &nbsp;&nbsp;`production.py` | tính dự báo từ model có sẵn, chọn model đang dùng, ghi DB |
-| &nbsp;&nbsp;`retrain.py` | job train lại hằng tháng |
+| &nbsp;&nbsp;`retrain.py` | job cập nhật model hằng tháng (refit) |
 | &nbsp;&nbsp;`ai_job.py` | job AI dự báo dịch bệnh 01:00 (gọi server AI bên ngoài, không dùng LightGBM) |
 | &nbsp;&nbsp;`cli.py` | điểm vào của mọi lệnh; mỗi bước một file: `extract`, `clean`, `quality`, `facilities`, `features`, `backtest`, `metrics`, `report`, `tune` |
 | &nbsp;&nbsp;`models/` | LightGBM; Prophet và baseline chỉ để so sánh trong báo cáo |
@@ -283,7 +283,7 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | `scripts/check_db.py` | so một DB với snapshot đã có (chỉ đọc) |
 | `scripts/bench_api.py`, `scripts/profile_refresh.py` | đo tốc độ API và bước làm mới dự báo (`docs/plan_hieu_nang.md` mục 6) |
 | `Dockerfile`, `requirements-serve.txt` | image production (mục 10) |
-| `k8s/api.yaml`, `k8s/retrain.yaml` | manifest mẫu của service; CronJob train lại và volume model |
+| `k8s/api.yaml`, `k8s/retrain.yaml` | manifest mẫu của service; CronJob cập nhật model và volume model |
 | `model/` | model đóng vào image; chỉ có trên nhánh `forecast_v2` (repo này và GitLab), không lên GitHub (mục 10) |
 | `data/`, `runs/`, `artifacts/` | snapshot, kết quả backtest, model; **chỉ ở máy local, không commit** (dữ liệu y tế) |
 
@@ -301,8 +301,9 @@ Lịch sử mọi cấu hình đã thử và số liệu từng bước: [`docs/
 | API trả `không có lượt khám trong 28 ngày…` | CSYT ngừng gửi số, hoặc sai mã CSYT |
 | API trả `Không tồn tại ma_csyt=… trong ma_tinh=…` | dùng mã tỉnh cũ: đổi sang mã sau sáp nhập 07/2025 |
 | Log pod: `Gốc dự báo … cũ hơn 7 ngày` | DB đang nạp thiếu số liệu: báo bên quản lý dữ liệu |
-| Pod bị `OOMKilled` | bộ nhớ dưới 2Gi (service) hoặc 12Gi (job train lại) |
-| Job train lại báo lỗi | đọc dòng cuối của log; model đang dùng vẫn giữ nguyên (mục 10) |
+| Pod bị `OOMKilled` | bộ nhớ dưới 2Gi (service và job cập nhật model) |
+| Job cập nhật model báo lỗi | đọc dòng cuối của log; model đang dùng vẫn giữ nguyên (mục 10) |
+| `GET /model` trả `canh_bao: true`, log pod có `Model không còn hơn mean4` | model đã tụt về mức Prophet cũ: train lại từ đầu trên máy dev (mục 10, Mỗi lần đưa model mới lên) |
 
 ## 10. Deploy lên k8s
 
@@ -313,7 +314,7 @@ Một image (`Dockerfile`) chứa code `src/`, lịch `calendar/` và model `mod
 | Thành phần | Chạy khi nào | Bộ nhớ |
 |---|---|---|
 | Deployment `python-ai-predict`: API, dự báo hằng ngày, job AI 01:00 | liên tục, 1 replica (dự báo giữ trong bộ nhớ) | request 2Gi, limit 2Gi |
-| CronJob `forecast-v2-retrain`: train lại model | 02:00 ngày 1 hằng tháng | request 10Gi, limit 12Gi |
+| CronJob `forecast-v2-retrain`: refit model | 02:00 ngày 1 hằng tháng | request 2Gi, limit 2Gi |
 
 Service không tự hẹn giờ: probe `/health` của k8s là thứ khởi động việc làm mới mỗi ngày và job AI.
 
@@ -324,6 +325,7 @@ Mọi endpoint nhận và trả JSON. **Lỗi dự báo trả HTTP 200 kèm khó
 | Endpoint | Việc | Tham số |
 |---|---|---|
 | `GET /health` | trạng thái service (bảng ở mục Theo dõi) | |
+| `GET /model` | model đang dùng và WAPE chấm lại mỗi lần refit (mục Cập nhật model hằng tháng) | |
 | `GET /provinces` | các mã tỉnh đang bật | |
 | `POST /predict/ma_csyt` | một CSYT, đủ 20 chỉ tiêu | `ma_tinh`, `ma_csyt`, `periods` (số ngày, 1–30, mặc định 30) |
 | `POST /predict/daterange` | một chỉ tiêu theo ngày, kèm khoảng dao động | `province`, `column`; `ma_csyt` (theo CSYT) hoặc `data_code` (cấp tỉnh); `target_date` hoặc `start_date` + `end_date` |
@@ -377,7 +379,7 @@ Lưu ý:
 |---|---|---|
 | `forecast_cutoff` | gốc của dự báo đang dùng | cũ hơn 7 ngày: DB nạp thiếu hoặc job hằng ngày lỗi |
 | `last_write` | lần job hằng ngày ghi DB thành công gần nhất; `null` khi pod mới lên hoặc `WRITE_DB` tắt | cũ hơn 1 ngày khi đã bật `WRITE_DB` |
-| `model_train_until` | model đang dùng học tới ngày nào | cũ hơn khoảng 35 ngày: job train lại không chạy hoặc không đạt |
+| `model_train_until` | model đang dùng học tới ngày nào | cũ hơn khoảng 35 ngày: job cập nhật model không chạy hoặc lỗi |
 
 Log có nhãn `[perf]` ghi thời gian mỗi request, mỗi bước làm mới và RAM đỉnh:
 
@@ -416,7 +418,7 @@ Thời gian tính dự báo và RAM đo lại 11/12/2026, sau khi giảm RAM cho
 | `PREDICT_TOKEN` | token của server AI (bí mật): đặt trong env hoặc secret của deployment |
 | `SERVE_DATA_DIR` | nơi API để snapshot tạm |
 | `MODEL_DIR` | không dùng: model luôn ở `model/` (image: `/app/model`). Deployment `python-ai-predict` còn `MODEL_DIR=/app/models` và volume model của prophet-api cũ: service bỏ qua, gỡ khi tiện |
-| `MODEL_STORE` | volume chứa model do job train lại đưa vào (`/models`). Không đặt: chỉ dùng model trong image |
+| `MODEL_STORE` | volume chứa model do job cập nhật hằng tháng đưa vào (`/models`). Không đặt: chỉ dùng model trong image |
 
 ### Code nằm ở đâu
 
@@ -428,15 +430,29 @@ Thời gian tính dự báo và RAM đo lại 11/12/2026, sau khi giảm RAM cho
 
 Hook `.git/hooks/pre-push` của repo này chặn mọi lần push có `model/` hoặc `data/` lên GitHub. Hook chỉ nằm trên máy, không nằm trong repo: clone ở máy khác thì phải chép hook sang.
 
-### Train lại hằng tháng
+### Cập nhật model hằng tháng
+
+Pod chỉ có 2 GB nên job không train lại từ đầu (cần ~8 GB) mà **refit**: giữ nguyên cây của model đang dùng, chỉnh giá trị lá theo 30 ngày số mới nhất (lá = 0,9 × cũ + 0,1 × mới). Tập CSYT, config và hệ số khoảng tin cậy giữ nguyên. Vì sao refit mà không train tiếp, và giới hạn của refit: `docs/cap_nhat_model_hang_thang.md`.
 
 CronJob `forecast-v2-retrain` (`k8s/retrain.yaml`) chạy 02:00 ngày 1 hằng tháng, cùng image với service, chỉ đọc DB:
-1. Đọc DB, chọn tập chặt, dựng feature như mục 4, bằng config của model đang dùng (không tune lại, giữ hệ số khoảng tin cậy).
-2. Thi thử: giấu tối đa 30 ngày cuối, train model mới trên phần còn lại, chấm cùng model đang dùng trên đúng các ngày đó.
-3. WAPE model mới không cao hơn quá 2% thì train trên toàn bộ dữ liệu, dự báo thử, rồi chép vào volume `forecast-v2-models`.
+1. Đọc DB 2 năm như API; gốc là ngày cuối có số đủ.
+2. Chấm lại tháng vừa qua, từ ngày model đang dùng học tới (tối đa 30 ngày): WAPE của model đang dùng, model trong image (train lại từ đầu, chưa refit) và mean4, trên cùng các ngày.
+3. Refit bằng 30 ngày mới nhất, dự báo thử, chép vào volume `forecast-v2-models` kèm lịch sử chấm.
 4. API tự dùng model mới từ lần làm mới kế tiếp (00:00 hôm sau). Giữa image và volume, bản nào có `train_until` mới hơn thì được dùng.
 
-Job báo lỗi và **giữ nguyên model đang dùng** khi: model mới kém hơn, tập train co lại quá 20% (DB nạp thiếu), hoặc chưa đủ 14 ngày số mới.
+Job báo lỗi và **giữ nguyên model đang dùng** khi: chưa đủ 14 ngày số mới, dưới 80% CSYT tập chặt có số (DB nạp thiếu), hoặc dự báo thử bị thiếu.
+
+**Theo dõi:** `GET /model` trả `model_train_until`, `train_lai_tu_dau` (ngày model gốc được train từ đầu), `canh_bao` của lần chấm mới nhất, và `lich_su` mỗi lần chấm:
+
+| Trường | Nghĩa |
+|---|---|
+| `cham_tu`, `cham_den`, `diem` | các ngày được chấm, số điểm (CSYT × chỉ tiêu × ngày) |
+| `wape_model` | sai số của model đang dùng trên các ngày đó; thấp là tốt |
+| `wape_model_image` | cùng các ngày, model trong image (train lại từ đầu, không refit); `null` khi image khác config. Cao hơn `wape_model` nghĩa là refit đang giúp |
+| `wape_mean4` | cùng các ngày, trung bình 4 tuần cùng thứ |
+| `canh_bao` | `wape_model ≥ wape_mean4`: model đã tụt về mức Prophet cũ (ở 8 gốc backtest, Prophet cũ chưa lần nào hơn mean4 quá 1%). Nên train lại từ đầu theo mục dưới |
+
+WAPE từng tháng dao động mạnh theo dữ liệu (Tết, DB nạp thiếu: 0,20–0,49 trong năm 2026), nên so các cột trong cùng một dòng, không so với một con số cố định. Model vừa train từ đầu cũng có tháng chỉ hơn mean4 2–3%: một tháng `canh_bao` có thể chỉ là tháng khó, hai tháng liền thì nên train lại. Log job và log pod API cũng ghi dòng cảnh báo.
 
 Cài đặt một lần (người quản lý cụm):
 
@@ -453,11 +469,11 @@ kubectl -n dms-pm1-v20 logs -f job/retrain-thu
 
 - **Mỗi lần deploy image mới** phải đổi cả image của CronJob: `kubectl -n dms-pm1-v20 set image cronjob/forecast-v2-retrain retrain=<image>` (nên thêm vào Jenkins). Nếu quên mà code mới đã đổi feature, model train bằng code cũ sẽ làm lượt dự báo lỗi.
 - **Quay lại model trước:** xóa thư mục mới nhất trong volume; lần làm mới kế tiếp API dùng bản trước đó.
-- **Đổi config, feature hoặc tune lại:** vẫn làm tay theo mục dưới. Tháng sau job dùng config của model vừa đưa lên.
+- **Đổi config, feature, tune lại, hoặc `canh_bao`:** train lại từ đầu theo mục dưới. Tháng sau job refit model vừa đưa lên; lịch sử chấm bắt đầu lại.
 
 ### Mỗi lần đưa model mới lên
 
-Chỉ cần khi đổi config, feature hoặc tham số. Cập nhật số liệu hằng tháng đã có job ở trên.
+Cần khi đổi config, feature, tham số, hoặc khi `GET /model` cảnh báo. Cập nhật số liệu hằng tháng đã có job refit ở trên.
 
 ```powershell
 # 1. Train lại trên laptop (mục 4): extract → quality → facilities → features → backtest → calibrate → train-final

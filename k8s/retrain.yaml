@@ -1,4 +1,4 @@
-# Job train lại model 02:00 ngày 1 hằng tháng (forecast_v2/retrain.py; README mục 10, Train lại hằng tháng).
+# Job refit model 02:00 ngày 1 hằng tháng (forecast_v2/retrain.py; README mục 10, Cập nhật model hằng tháng).
 # Sửa REGISTRY/forecast-v2:TAG thành ĐÚNG image service đang chạy. Jenkins chỉ đổi image của deployment, nên mỗi lần
 # deploy phải đổi cả ở đây: kubectl -n dms-pm1-v20 set image cronjob/forecast-v2-retrain retrain=<image>
 apiVersion: v1
@@ -23,7 +23,7 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
-      backoffLimit: 1              # thử lại một lần (DB chập chờn); model mới kém hơn cũng tính là lỗi để còn thấy được
+      backoffLimit: 1              # thử lại một lần (DB chập chờn)
       template:
         spec:
           restartPolicy: Never
@@ -37,8 +37,9 @@ spec:
                 - {name: MODEL_STORE, value: /models}
                 - {name: OMP_NUM_THREADS, value: "4"}   # không đặt thì LightGBM chiếm mọi lõi của node
               resources:
-                requests: {cpu: "2", memory: 10Gi}
-                limits: {memory: 12Gi}       # train-final trên máy dev đỉnh 8,35 GB
+                requests: {cpu: "2", memory: 2Gi}
+                limits: {memory: 2Gi}        # mức tối đa của cụm; đo 14/12/2026 trong container 2 GB: đỉnh 1,35 GB
+                                             # (cgroup 1,52 GB), docs/cap_nhat_model_hang_thang.md mục 5
               volumeMounts: [{name: models, mountPath: /models}]
           volumes:
             - name: models

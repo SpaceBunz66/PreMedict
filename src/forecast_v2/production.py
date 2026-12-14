@@ -22,13 +22,16 @@ from forecast_v2.models import lgbm
 
 TABLE = 'hoc.dtm_hoc_kcb_theo_ngay_predict'
 BATCH = 700  # số CSYT mỗi lô của forecast: cả 2.800 CSYT một lần thì pod giới hạn 2 GB hết RAM
+SINCE_DAYS = 730   # API và job refit chỉ đọc chừng này ngày: đủ cho mask và feature 365 ngày (RAM ~6 → ~2 GB)
+MIN_SHARE = 0.85   # gốc dự báo: ngày cuối có ít nhất chừng này phần CSYT đã báo số (cutoff_day)
+FEATURE_DAYS = 450  # feature tại gốc cần chừng này ngày trước đó (rolling 365, cùng kỳ năm trước ≤ 384 ngày quanh Tết)
 # Model đóng trong image (/app/model). Không đọc env MODEL_DIR: deployment python-ai-predict còn MODEL_DIR=/app/models
 # của prophet-api cũ (volume model Prophet, không có manifest.json).
 MODEL = extract.ROOT / 'model'
 
 
 def model_dir():
-    """Model đang dùng: bản có train_until mới nhất trong số model đóng trong image (MODEL) và các bản job train lại
+    """Model đang dùng: bản có train_until mới nhất trong số model đóng trong image (MODEL) và các bản job refit hằng tháng
     đã đưa vào volume MODEL_STORE/<giờ>/ (retrain.py). Quay lại bản trước: xóa thư mục mới nhất trong MODEL_STORE."""
     dirs = [MODEL]
     if store := os.environ.get('MODEL_STORE'):
@@ -54,7 +57,7 @@ def cutoff_day(daily, min_share):
     return share.index[(share >= min_share) | off].max()
 
 
-def forecast(model_dir, snap, since=None, min_share=0.85):
+def forecast(model_dir, snap, since=None, min_share=MIN_SHARE):
     """Dự báo horizon ngày sau gốc cho mọi CSYT có lượt khám trong 28 ngày tới gốc: CSYT trong static.csv bằng LightGBM,
     CSYT còn lại bằng mean4 (thay job dự báo mọi CSYT của prophet-api cũ). Chỉ tiêu model không dự báo (15/20 chỉ tiêu,
     hoặc chỉ tiêu quá nhỏ ở CSYT đó) = dự báo tong × tỉ lệ chỉ tiêu/tong của 28 ngày có số gần nhất tới gốc.
@@ -74,11 +77,10 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     # đếm 6,5 triệu cặp (CSYT, ngày) tốn ~0,3 GB tạm thời, ở cuối hàm thì chồng lên lúc RAM cao nhất.
     rows = clean.days_with_rows(snap, cutoff, since).to_dict()
     # Theo lô BATCH CSYT: mỗi CSYT dự báo độc lập (tháng gãy ETL, lỗ nạp theo tỉnh vẫn xét trên daily của mọi CSYT).
-    # Feature tại gốc chỉ cần 450 ngày (rolling 365, cùng kỳ năm trước ≤ 384 ngày quanh Tết).
     parts = []
     for i in range(0, len(static), BATCH):
         long, st, _ = features.table(daily, use, static.iloc[i:i + BATCH], None, None, cfg,
-                                     after=cutoff - pd.Timedelta(days=450))
+                                     after=cutoff - pd.Timedelta(days=FEATURE_DAYS))
         df, fs = features.fold(long, st, daily, cutoff, cfg)
         del long
         parts.append(lgbm.predict(model_dir, df, fs, cutoff, cfg))
@@ -97,7 +99,7 @@ def forecast(model_dir, snap, since=None, min_share=0.85):
     hist = hist[hist.ds <= cutoff]
     recent = hist[hist.ds > cutoff - pd.Timedelta(days=28)]
     # CSYT của model mất số 28 ngày vẫn dự báo theo mức trước đó: thường là lỗi nạp cả tỉnh, không phải đóng cửa (01/12/2026:
-    # 166 CSYT tỉnh 44, 12 cùng mất số 26–30/10). Job train lại bỏ khỏi static.csv CSYT mất số quá 30 ngày.
+    # 166 CSYT tỉnh 44, 12 cùng mất số 26–30/10). Lần train lại từ đầu kế tiếp (làm tay) bỏ khỏi static.csv CSYT mất số quá 30 ngày; job refit giữ nguyên static.csv.
     # Còn lượt khám mà model không dự báo: ~440 CSYT nhỏ (11% lượt, 30/10–26/11/2026) và CSYT của model bị fold bỏ
     small = recent[~recent.csyt_id.isin(fc.csyt_id) & recent.csyt_id.isin(recent.csyt_id[recent.tong > 0])]
     # Tỉ lệ trên 28 ngày có số (tong > 0) gần nhất trong 365 ngày, không phải 28 ngày lịch: 28 ngày lịch cho tỉ lệ 0 khi CSYT

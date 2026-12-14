@@ -216,7 +216,11 @@ def test_api_keeps_old_contract(client, run):
     assert len(r['forecasts']) == 1 and set(r['forecasts'][0]) == {'ds', 'yhat', 'yhat_lower', 'yhat_upper'}
 
 
-def test_api_errors_like_old(client, run):
+def test_api_errors_like_old(client, run, caplog):
+    for body in ({'province': '25', 'ma_csyt': 'a', 'column': 'tong'}, {'province': '24', 'ma_csyt': 'a', 'column': 'x'}):
+        r = client.post('/predict/daterange', json={**body, 'target_date': '2026-01-01'}).get_json()
+        assert 'error' in r  # request sai: một dòng WARNING, không traceback
+    assert [rec.levelname for rec in caplog.records] == ['WARNING'] * 2 and not any(rec.exc_info for rec in caplog.records)
     for body in ({'ma_tinh': '24'}, {'ma_tinh': '24', 'ma_csyt': 'zz'}, {'ma_tinh': '01', 'ma_csyt': 'a'}):
         r = client.post('/predict/ma_csyt', json=body)
         assert r.status_code == 200 and 'error' in r.get_json()
@@ -228,6 +232,17 @@ def test_api_errors_like_old(client, run):
     assert client.get('/health').get_json() == {'status': 'ok', 'message': 'API is running', 'last_write': None,
                                                 'model_train_until': None,  # manifest của test không có train_until
                                                 'forecast_cutoff': str(run[0].attrs['cutoff'].date())}
+
+
+def test_api_model_history(client):
+    from forecast_v2 import api
+    assert client.get('/model').get_json() == {'model_train_until': None, 'train_lai_tu_dau': None, 'canh_bao': False,
+                                               'lich_su': []}  # model train lại từ đầu, chưa refit lần nào
+    man = {'train_until': '2026-01-31', 'train_lai_tu_dau': '2025-12-31',
+           'lich_su': [{'canh_bao': True}, {'wape_model': 0.3, 'wape_mean4': 0.4, 'canh_bao': False}]}
+    api._state['attrs'] = api._state['attrs'] | {'model': man}  # client thay _state mỗi test
+    assert client.get('/model').get_json() == {'model_train_until': '2026-01-31', 'train_lai_tu_dau': '2025-12-31',
+                                               'canh_bao': False, 'lich_su': man['lich_su']}  # theo lần chấm mới nhất
 
 
 def test_small_csyt_mean4_and_province(run):

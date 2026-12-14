@@ -19,11 +19,8 @@ import os
 # các lượt 1,0 → 0,5 GB). Arrow chọn pool một lần lúc nạp nên phải đặt trước mọi import kéo theo pyarrow (pandas).
 os.environ.setdefault('ARROW_DEFAULT_MEMORY_POOL', 'system')
 
-import ctypes
-import gc
 import logging
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -35,7 +32,7 @@ from flask import Flask, g, jsonify, request
 
 from forecast_v2 import ai_job, extract, production
 from forecast_v2.extract import PREDICT_FIELDS
-from forecast_v2.perf import peak_rss_gb
+from forecast_v2.perf import peak_rss_gb, release_memory
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 # Snapshot riêng của API (không phải data/): mỗi lần làm mới xóa snapshot cũ trong thư mục này
@@ -87,7 +84,7 @@ def _refresh():
             t0 = time.perf_counter()
             snap = extract.run(str(DATA / today.isoformat()), since=today.year - 2)
             t1 = time.perf_counter()
-            fc = production.forecast(production.model_dir(), snap, since=pd.Timestamp(today) - pd.Timedelta(days=730))
+            fc = production.forecast(production.model_dir(), snap, since=pd.Timestamp(today) - pd.Timedelta(days=production.SINCE_DAYS))
             # pandas chép sâu attrs ở mỗi phép cắt bảng; rows có ~10 nghìn mục nên mỗi request CSYT tốn thêm ~340 ms
             attrs, fc.attrs = fc.attrs, {}
             province_of = fc.drop_duplicates('csyt_id').set_index('csyt_id').ma_tinh
@@ -101,6 +98,8 @@ def _refresh():
             logging.info(f'Dự báo mới: gốc {attrs["cutoff"]:%d/%m/%Y}, {fc.csyt_id.nunique()} CSYT, model học '
                          f'tới {attrs["model"].get("train_until")}. [perf] đọc DB '
                          f'{t1 - t0:.0f} s, dự báo {t2 - t1:.0f} s, RAM đỉnh {peak_rss_gb():.2f} GB')
+            if (history := attrs['model'].get('lich_su')) and history[-1]['canh_bao']:
+                logging.warning(f'Model không còn hơn mean4 (mức Prophet cũ): {history[-1]}. Nên train lại từ đầu (GET /model)')
         t3 = time.perf_counter()
         if production.write_db(_state['fc']):  # 0 khi WRITE_DB tắt
             _state['written'] = datetime.now().isoformat(timespec='seconds')
@@ -111,10 +110,7 @@ def _refresh():
         _state.update(error=str(e), failed=time.time())
     finally:
         _busy.clear()
-        # glibc giữ lại bộ nhớ đã giải phóng nên RAM đỉnh tăng qua mỗi ngày (4,3 → 5,8 GB sau 9 lần): trả lại cho hệ điều hành
-        gc.collect()
-        if sys.platform == 'linux':
-            ctypes.CDLL('libc.so.6').malloc_trim(0)
+        release_memory()  # không trả thì RAM đỉnh tăng qua mỗi ngày (4,3 → 5,8 GB sau 9 lần)
 
 
 def _kick():
@@ -141,15 +137,27 @@ def current():
     return _state
 
 
+class InputError(ValueError):
+    """Request sai (mã/column/ngày không có trong dự báo): lỗi của bên gọi, log một dòng thay vì traceback."""
+
+
+def _fail(where, e):
+    if isinstance(e, InputError):
+        logging.warning('%s: %s', where, e)
+    else:
+        logging.exception(where)
+    return jsonify({'error': str(e)}), 200
+
+
 def _series(ma_tinh, csyt_id):
     st = current()
     fc, attrs = st['fc'], st['attrs']
     ids = fc.csyt_id  # production.forecast sắp theo csyt_id: tìm nhị phân thay vì so chuỗi 2 triệu dòng (~74 ms)
     s = fc.iloc[ids.searchsorted(csyt_id):ids.searchsorted(csyt_id, side='right')]
     if s.empty:
-        raise ValueError(f'ma_csyt={csyt_id} không có lượt khám trong 28 ngày tới gốc dự báo nên không có dự báo')
+        raise InputError(f'ma_csyt={csyt_id} không có lượt khám trong 28 ngày tới gốc dự báo nên không có dự báo')
     if str(ma_tinh) != s.ma_tinh.iat[0]:
-        raise ValueError(f'Không tồn tại ma_csyt={csyt_id} trong ma_tinh={ma_tinh}')
+        raise InputError(f'Không tồn tại ma_csyt={csyt_id} trong ma_tinh={ma_tinh}')
     return s, attrs
 
 
@@ -162,7 +170,7 @@ def _bounds(s):
 
 def _csyt_daily(ma_tinh, csyt_id, column):
     if column not in PREDICT_FIELDS:
-        raise ValueError(f'column phải là một trong {PREDICT_FIELDS}')
+        raise InputError(f'column phải là một trong {PREDICT_FIELDS}')
     s, _ = _series(ma_tinh, csyt_id)
     return _bounds(s[s.field == column].set_index('ds')[['q50', 'q10', 'q90']])
 
@@ -170,12 +178,12 @@ def _csyt_daily(ma_tinh, csyt_id, column):
 def _province_daily(province, data_code, column):
     spec = DASH.get(data_code, {}).get(column)
     if spec is None:
-        raise ValueError(f'Không có data_code={data_code}, column={column}; có: '
+        raise InputError(f'Không có data_code={data_code}, column={column}; có: '
                          + '; '.join(f'{k}: {", ".join(v)}' for k, v in DASH.items()) + '; A91: so_luong')
     pv = current()['pv']
     p = pv[pv.ma_tinh == str(province)]
     if p.empty:
-        raise ValueError(f'Không có dự báo cho tỉnh {province}')
+        raise InputError(f'Không có dự báo cho tỉnh {province}')
     p = p.pivot(index='ds', columns='field', values=['q50', 'q10', 'q90'])
     weights = {spec: 1} if isinstance(spec, str) else spec
     return _bounds(sum(p.xs(f, axis=1, level='field') * k for f, k in weights.items()))
@@ -184,11 +192,11 @@ def _province_daily(province, data_code, column):
 def _a91(province, column):
     """(tháng → yhat) A91 của tỉnh."""
     if column != 'so_luong':
-        raise ValueError('A91 chỉ có column so_luong')
+        raise InputError('A91 chỉ có column so_luong')
     a = current()['a91']
     s = a[a.ma_tinh == str(province)].set_index('ds')[['yhat']]
     if s.empty:
-        raise ValueError(f'Không có dự báo A91 cho tỉnh {province}')
+        raise InputError(f'Không có dự báo A91 cho tỉnh {province}')
     return s
 
 
@@ -200,11 +208,11 @@ def _build_csyt_forecast(ma_tinh, ma_csyt, periods):
     """Như _build_csyt_forecast của code cũ (cùng key); periods tối đa bằng horizon của model."""
     csyt_id = str(ma_csyt).strip() if ma_csyt is not None else None
     if not ma_tinh or not csyt_id:
-        raise ValueError('Cần có ma_tinh và ma_csyt (hoặc csyt_id)')
+        raise InputError('Cần có ma_tinh và ma_csyt (hoặc csyt_id)')
     s, attrs = _series(ma_tinh, csyt_id)
     dates = sorted(s.ds.unique())
     if not 1 <= periods <= len(dates):
-        raise ValueError(f'periods phải từ 1 tới {len(dates)} (horizon của model)')
+        raise InputError(f'periods phải từ 1 tới {len(dates)} (horizon của model)')
     s = s[s.ds.isin(dates[:periods])]
     rows = production.wide(s).drop(columns=['ma_tinh', 'csyt_id']).to_dict(orient='records')
     n = int(attrs['rows'].get(csyt_id, 0))
@@ -231,8 +239,22 @@ def health():
     attrs = _state.get('attrs')
     return jsonify({'status': 'ok', 'message': 'API is running',
                     'forecast_cutoff': str(attrs['cutoff'].date()) if attrs else None,  # None: pod chưa có dự báo
-                    'model_train_until': attrs['model'].get('train_until') if attrs else None,  # job train lại mỗi tháng
+                    'model_train_until': attrs['model'].get('train_until') if attrs else None,  # job refit mỗi tháng
                     'last_write': _state.get('written')})  # None: chưa ghi DB lần nào từ khi pod lên, hoặc WRITE_DB tắt
+
+
+@app.route('/model', methods=['GET'])
+def model_info():
+    """Model đang dùng và WAPE chấm lại mỗi lần job refit hằng tháng (retrain.py). canh_bao: model không còn hơn mean4,
+    tức đã tụt về mức Prophet cũ: nên train lại từ đầu trên máy dev (README mục 10)."""
+    try:
+        man = current()['attrs']['model']
+    except Exception as e:
+        return _fail('model', e)
+    history = man.get('lich_su', [])
+    return jsonify({'model_train_until': man.get('train_until'),
+                    'train_lai_tu_dau': man.get('train_lai_tu_dau', man.get('train_until')),
+                    'canh_bao': bool(history) and history[-1]['canh_bao'], 'lich_su': history})
 
 
 @app.route('/provinces', methods=['GET'])
@@ -263,8 +285,7 @@ def predict():
         return jsonify({'province': province, 'data_code': data_code, 'column': column,
                         'forecasts': _records(s.iloc[:periods])})
     except Exception as e:
-        logging.exception('predict')
-        return jsonify({'error': str(e)}), 200
+        return _fail('predict', e)
 
 
 @app.route('/predict/datamart', methods=['POST'])
@@ -294,8 +315,7 @@ def predict_datamart():
                         'table_name': 'hoc.dtm_hoc_kcb_theo_ngay', 'dry_run': True, 'rows_processed': len(results),
                         'results': results})
     except Exception as e:
-        logging.exception('predict/datamart')
-        return jsonify({'error': str(e)}), 200
+        return _fail('predict/datamart', e)
 
 
 @app.route('/predict/ma_csyt', methods=['POST'])
@@ -304,8 +324,7 @@ def predict_by_ma_csyt():
         _, result = _build_csyt_forecast(*_csyt_args(request.json or {}))
         return jsonify({'message': 'Đã predict theo ma_csyt', **result})
     except Exception as e:
-        logging.exception('predict/ma_csyt')
-        return jsonify({'error': str(e)}), 200
+        return _fail('predict/ma_csyt', e)
 
 
 @app.route('/predict/datamart_csyt', methods=['POST'])
@@ -316,8 +335,7 @@ def predict_datamart_csyt():
         return jsonify({'message': f'Đã predict và lưu {inserted} dòng vào dtm_hoc_kcb_theo_ngay_predict',
                         **result, 'inserted': inserted})
     except Exception as e:
-        logging.exception('predict/datamart_csyt')
-        return jsonify({'error': str(e)}), 200
+        return _fail('predict/datamart_csyt', e)
 
 
 @app.route('/predict/datamart_csyt_all', methods=['POST'])
@@ -338,8 +356,7 @@ def predict_datamart_csyt_all():
         return jsonify({'message': f'Đã khởi chạy dự báo ngầm cho {total} cặp (ma_tinh, csyt_id) thành công.',
                         'total': total, 'periods': periods, 'status': 'running'}), 202
     except Exception as e:
-        logging.exception('predict/datamart_csyt_all')
-        return jsonify({'error': str(e)}), 200
+        return _fail('predict/datamart_csyt_all', e)
 
 
 @app.route('/predict/ai-job/trigger', methods=['POST', 'GET'])
@@ -409,5 +426,4 @@ def predict_daterange():
         return jsonify({**out, 'start_date': start_date, 'end_date': end_date,
                         'forecasts': _records(s[(s.index >= start) & (s.index <= end)])})
     except Exception as e:
-        logging.exception('predict/daterange')
-        return jsonify({'error': str(e)}), 200
+        return _fail('predict/daterange', e)
